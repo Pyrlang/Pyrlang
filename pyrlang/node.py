@@ -210,7 +210,8 @@ class Node:
 
     async def send(self, sender, receiver, message) -> None:
         """ Deliver a message to a pid or to a registered name. The pid may be
-            located on another Erlang node.
+            located on another Erlang node. Returns None as a result but you should await on it.
+            If you need to call this from sync code, use send_nowait
 
             :param sender: Message sender
             :type sender: term.pid.Pid or None
@@ -282,11 +283,10 @@ class Node:
 
         receiver_obj = self.where_is_process(receiver)
         if receiver_obj is not None:
-            LOG.info("Send local reg=%s receiver=%s msg=%s",
-                     receiver, receiver_obj, message)
+            LOG.info(f"Send local reg={receiver} receiver={receiver_obj} msg={message}")
             receiver_obj.deliver_message(msg=message)
         else:
-            LOG.warning("Send to unknown %s ignored", receiver)
+            LOG.warning(f"Send to unknown {receiver} ignored")
 
     def _send_local(self, receiver, message) -> None:
         """ Try find a process by pid and drop a message into its ``inbox_``.
@@ -299,15 +299,14 @@ class Node:
 
         dst = self.where_is_process(receiver)
         if dst is not None:
-            LOG.debug("Node._send_local: to %s <- %s", receiver, message)
+            LOG.debug("Node._send_local: to {receiver} <- {message}")
             dst.deliver_message(msg=message)
         else:
-            LOG.warning("Node._send_local: receiver %s does not exist",
-                        receiver)
+            LOG.warning("Node._send_local: receiver {receiver} does not exist")
 
     async def _send_remote(self, sender, dst_node: str, receiver,
                            message) -> None:
-        LOG.debug("send_remote to %s <- %s" % (receiver, message))
+        LOG.debug("send_remote to {receiver} <- {message}")
         m = ('send', sender, receiver, message)
         return await self.dist_command(receiver_node=dst_node,
                                        message=m)

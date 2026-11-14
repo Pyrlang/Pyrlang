@@ -2,7 +2,7 @@
 # then wait and let the erlang part do it's job
 
 from pyrlang.node import Node
-from pyrlang.gen.server import GenServer, GenServerInterface
+from pyrlang.gen.gen_server import GenServer, GenServerInterface
 from pyrlang.gen.decorators import call, cast, info
 
 from term import Atom

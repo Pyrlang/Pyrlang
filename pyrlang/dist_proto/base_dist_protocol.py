@@ -28,6 +28,7 @@ from term import util
 from term.atom import Atom
 
 LOG = logging.getLogger(__name__)
+LOG.setLevel(logging.INFO)
 
 # Distribution protocol delivers pairs of (control_term, message).
 # http://erlang.org/doc/apps/erts/erl_dist_protocol.html

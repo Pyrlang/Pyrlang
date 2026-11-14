@@ -23,40 +23,46 @@
         def hello(self):
             return self.pid_
 """
-import asyncio
-
+from typing import Optional
 
 from pyrlang.process import Process
-from pyrlang.match import Match
+from pyrlang.pattern_match import Match
 from term import Atom
 
 import logging
+
+from term.basetypes import Term
+
 LOG = logging.getLogger(__name__)
 
 
 def _atom_match_factory(atom: Atom):
+    """
+    Creates and returns a function closure, which takes 1 parameter and checks whether it
+    is a tuple and its first element is equal to the given Atom()
+    """
     def simple_match(msg):
-        if type(msg) == tuple and len(msg) > 0 and msg[0] == atom:
-            return True
-        else:
-            return False
+        return type(msg) == tuple and len(msg) > 0 and msg[0] == atom
 
     return simple_match
 
 
-class GSM(type):
+class GenServerMeta(type):
     """
     Meta class for GenServer
 
     Looks for functions that have been decorated and adds them to
     match functions
     """
+
     def __init__(cls, name, bases, nmspc):
         super().__init__(name, bases, nmspc)
-        p_list = [(lambda x: False, lambda x: None)]
-        cls._call_match = Match(p_list)
-        cls._cast_match = Match(p_list)
-        cls._info_match = Match(p_list)
+
+        never_match = [(lambda x: False, lambda x: None)]
+        cls._call_match = Match(never_match)
+        cls._cast_match = Match(never_match)
+        cls._info_match = Match(never_match)
+
         patterns = {
             'call': [],
             'cast': [],
@@ -72,7 +78,7 @@ class GSM(type):
         if not type_patterns:
             return
 
-        attr_name = "_{}_match".format(handler_type)
+        attr_name = f"_{handler_type}_match"
         type_patterns.sort(key=lambda tp: tp[0])
         type_patterns = [tp[1] for tp in type_patterns]
         m = Match(type_patterns)
@@ -91,17 +97,15 @@ class GSM(type):
         if not handler_type:
             return
         if handler_type not in ['call', 'cast', 'info']:
-            raise AttributeError("unknown handler type {}".format(handler_type))
+            raise AttributeError(f"unknown handler type {handler_type}")
 
         o = attr._gen_order
         p = attr._gen_pattern
-        LOG.debug("adding {} {} with pattern {}".format(handler_type,
-                                                        attr,
-                                                        p))
+        LOG.debug(f"adding {handler_type} {attr} with pattern {p}")
         patterns[handler_type].append((o, p))
 
 
-class GenServer(Process, metaclass=GSM):
+class GenServer(Process, metaclass=GenServerMeta):
     def __init__(self):
         self.state = 'init'
         super().__init__()
@@ -110,9 +114,11 @@ class GenServer(Process, metaclass=GSM):
 
         call_match = _atom_match_factory(Atom('$gen_call'))
         cast_match = _atom_match_factory(Atom('$gen_cast'))
-        self._match = Match([(call_match, self._pre_handle_call),
-                             (cast_match, self._pre_handle_cast),
-                             (lambda x: True, self._pre_handle_info)])
+        self._match = Match([
+            (call_match, self._match_handle_call),
+            (cast_match, self._match_handle_cast),
+            (None, self._match_handle_info)  # always match
+        ])  # type: Optional[Match]
 
     def _timeout(self):
         """Internal function see `timeout`"""
@@ -143,12 +149,13 @@ class GenServer(Process, metaclass=GSM):
         while not self.is_exiting_:
             # If any messages have been handled recently, do not sleep
             # Else if no messages, sleep for some short time
-            LOG.debug("jso: waiting for inbox data")
             msg = await self.receive()
             if type(msg) != tuple or len(msg) != 2:
-                LOG.debug("Got unhandled msg: %s", msg)
+                LOG.debug(f"unhandled msg {msg}")
                 continue
-            LOG.debug("got msg =  %s", msg)
+
+            LOG.debug(f"From inbox msg={msg}")
+
             fun, args = msg
             # todo: make this if thing in meta class so that we only evaluate
             #       this once
@@ -164,24 +171,26 @@ class GenServer(Process, metaclass=GSM):
         LOG.debug("Process %s process_loop stopped", self.pid_)
         self.state = 'exiting'
 
-    def _pre_handle_call(self, msg):
+    async def _match_handle_call(self, msg: Term):
         p = self._call_match(msg[2])
         if not p:
-            LOG.debug("no matched call function found for %s", self)
+            LOG.debug(f"handle_call: no matched function found for {self}")
             return
-        return p.run(msg)
+        return await p.on_match_success(msg)
 
-    def _pre_handle_cast(self, msg):
+    async def _match_handle_cast(self, msg: Term):
         p = self._cast_match(msg[1])
         if not p:
+            LOG.debug(f"handle_cast: no matched function found for {self}")
             return
-        return p.run(msg)
+        return await p.on_match_success(msg)
 
-    def _pre_handle_info(self, msg):
+    async def _match_handle_info(self, msg: Term):
         p = self._info_match(msg)
         if not p:
+            LOG.debug(f"handle_info: no matched function found for {self}")
             return
-        return p.run(msg)
+        return await p.on_match_success(msg)
 
 
 class GenServerInterface(object):
@@ -202,6 +211,7 @@ class GenServerInterface(object):
     If you want to create an interface you override this class and implement
     the functions, hiding the gen_server methods, just like in erlang
     """
+
     def __init__(self, calling_process: Process, destination_pid):
         self._calling_process = calling_process
         self._destination_pid = destination_pid
@@ -227,7 +237,7 @@ class GenServerInterface(object):
 
         match = Match([(pattern, lambda x: x[1])])
         res = await self._calling_process.receive(match, timeout)
-        self._node.demonitor_process(calling_pid, self._destination_pid, m_ref)
+        await self._node.demonitor_process(calling_pid, self._destination_pid, m_ref)
         return res
 
     async def call(self, request, timeout=5):
@@ -240,4 +250,3 @@ class GenServerInterface(object):
 
     def cast_nowait(self, request):
         self._node.get_loop().create_task(self.cast(request))
-

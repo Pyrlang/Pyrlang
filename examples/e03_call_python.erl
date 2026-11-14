@@ -9,7 +9,9 @@
 start() ->
     %% Create a remote notebook object (context) on Python side
     io:format("EXAMPLE3: Connecting to py@127.0.0.1~n"),
-    Ctx = py:new_context('py@127.0.0.1'),
+    Node = 'py@127.0.0.1',
+    erlang:set_cookie(Node, 'COOKIE'),
+    Ctx = py:new_context(Node),
 
     %% Import datetime and call datetime.now(), kwargs are empty by default.
     %% Note that binaries, ASCII strings and atoms all work.

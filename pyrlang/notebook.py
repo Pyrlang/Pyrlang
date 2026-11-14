@@ -15,7 +15,7 @@ import logging
 from types import ModuleType
 from typing import Callable, List, Tuple, Dict, Optional, Union, Sequence
 
-from pyrlang.gen.server import GenServer
+from pyrlang.gen.gen_server import GenServer
 from pyrlang.gen.decorators import call as main_call
 from pyrlang.util import as_str
 from term.atom import Atom

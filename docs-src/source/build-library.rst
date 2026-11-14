@@ -1,6 +1,25 @@
 Building the Library
 ====================
 
+From Source
+-----------
+
+For the Term dependency.
+
+1. Clone [Term](https://github.com/Pyrlang/Term) repository
+2. Install Term from source: Go to Term directory and `pip install -e .`
+
+Then the Pyrlang source:
+
+1. Clone [Pyrlang](https://github.com/Pyrlang/Pyrlang) and [Term](https://github.com/Pyrlang/Term) repositories
+2. Install Term from source: Go to Term directory and `pip install -e .`
+3. Install Pyrlang from source: Go to Pyrlang directory and `pip install -e .`
+
+Installing from PIP
+-------------------
+
+NOTE: This might yield an older version if Pyrlang wasn't updated on PIP, see building from source.
+
 If you just want to get going just install pyralng using :code:`pip` the dependancy
 :code:`pyrlang-term` will be installed automatically
 

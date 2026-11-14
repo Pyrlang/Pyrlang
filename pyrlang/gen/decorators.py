@@ -23,7 +23,7 @@ the classes `CallDecorator`, `CastDecorator`, `InfoDecorator` instead
 import asyncio
 from typing import Optional
 
-from pyrlang.match import Pattern
+from pyrlang.pattern_match import Pattern
 
 import logging
 LOG = logging.getLogger(__name__)

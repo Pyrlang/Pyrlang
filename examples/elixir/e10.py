@@ -10,7 +10,7 @@
 import logging
 
 from term import Atom
-from pyrlang.gen.server import GenServer
+from pyrlang.gen.gen_server import GenServer
 from pyrlang.gen.decorators import call, cast, info
 from pyrlang import Node
 

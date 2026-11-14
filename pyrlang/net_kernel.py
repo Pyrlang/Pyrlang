@@ -14,7 +14,7 @@
 
 import logging
 
-from pyrlang.gen.server import GenServer
+from pyrlang.gen.gen_server import GenServer
 from pyrlang.gen.decorators import call
 from term.atom import Atom
 

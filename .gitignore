@@ -1,3 +1,6 @@
+# temporary link to term library source
+/term
+
 # Byte-compiled / optimized / DLL files
 .idea/
 *.beam

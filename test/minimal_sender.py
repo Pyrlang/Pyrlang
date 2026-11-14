@@ -20,9 +20,9 @@ class Sender(Process):
         """ Returns True to continue running. False to stop. """
         self.handle_inbox()
         if self.i == 30:
-            self.node.send(sender=self.pid_,
-                           receiver=(Atom('receiver@127.0.0.1'), Atom('receiver')),
-                           message=Atom('test'))
+            self.node.send_nowait(sender=self.pid_,
+                                  receiver=(Atom('receiver@127.0.0.1'), Atom('receiver')),
+                                  message=Atom('test'))
             self.i = 0
         self.i += 1
         return not self.is_exiting_

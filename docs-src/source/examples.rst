@@ -18,11 +18,16 @@ to it by attempting to send a message.
 Running (in two terminal tabs):
 
 *   Start Erlang node with ``erl -name erl@127.0.0.1 -setcookie COOKIE``.
-*   (optional) Register your shell process as ``shell`` by executing in the
-    Erlang shell: ``erlang:register(shell, self()).``
+*   Register your shell process as ``shell`` by executing in the Erlang shell:
+    ``erlang:register(shell, self()).``
 *   ``make example1`` - will start a node at ``py@127.0.0.1`` and using cookie
-    ``COOKIE`` will try to connect to Erlang running at ``erl@127.0.0.1``;
-*   (optional) Check whether Erlang shell received ``hello`` by typing ``flush().``
+    ``COOKIE`` will try to connect to Erlang running at ``erl@127.0.0.1``. If you run on Windows
+    and Make is not available, instead run ``py examples/e01_simple_node.py``;
+*   Switch to Erlang shell and check the received message ``hello`` by typing ``flush().``
+
+.. image:: _static/example1.png
+  :width: 100%
+  :alt: Windows Console output on successful run
 
 2: Erlang to Python
 -------------------
@@ -31,21 +36,38 @@ Demonstrates how to run a named process on Python node. Erlang node will try and
 send message to it by name.
 
 *   ``make example2`` - will register a process as ``my_process`` and you can
-    send messages to it by name from Erlang;
+    send messages to it by name from Erlang. . If you run on Windows
+    and Make is not available, instead run ``py examples/e02_registered_process.py``;
 *   Start Erlang node with ``erl -name erl@127.0.0.1 -setcookie COOKIE``.
 *   In Erlang shell try send something to ``my_process`` like this:
     ``{my_process, 'py@127.0.0.1'} ! {hello, 123, [<<"test">>, self()]}.``
 *   In Python terminal tab observe log message about incoming data.
 
-3 & 4: Calling/Batch Python
----------------------------
+.. image:: _static/example2.png
+  :width: 100%
+  :alt: Windows Console output on successful run
+
+3: Notebook-style Calling Python from Erlang
+------------------------------------
 
 Examples are ``.erl`` files which demonstrate how remote notebook-style calls
-and batch calls will work with Erlang and Python.
+and batch calls will work with Erlang and Python. Notebook-style calls allow you to run remote
+computations on Python side and store a history of return values ready to be reused.
 
-*   ``make pynode`` (same as ``make example2``) to get a running Python node.
-*   ``make example3`` or ``make example4`` and observe what it prints.
+*   Enter ``py.erl`` directory and compile erlang helper module: ``erlc py.erl``
+*   Enter ``examples`` directory and compile erlang examples:
+    ``erlc e03_call_python.erl``
+*   ``make pynode`` (same as ``make example2``) to get a running Python node. If you are running on
+    Windows and do not have Make, instead you can run ``py e02_registered_process.py``;
+*   Run ``make example3`` and observe what it prints. Windows alternative command
+    would be ``erl -pa ../py.erl -setcookie COOKIE -name erl@127.0.0.1`` and then in the Erlang
+    shell type ``e03_call_python:start().``
 
+4:
+------
+``erlc e04_batch_call_python.erl``
+``make example4``
+``erl  -pa ../py.erl -setcookie COOKIE -s e04_batch_call_python -name erl@127.0.0.1``
 
 5: Links and Monitors of Pyrlang Processes
 ------------------------------------------

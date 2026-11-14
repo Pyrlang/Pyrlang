@@ -20,9 +20,9 @@ def start_stop_with(ev_engine: BaseEngine, py_node_name: str):
                 engine=ev_engine)
 
     fake_pid = node.register_new_process()
-    node.send(sender=fake_pid,
-              receiver=(Atom('erl@127.0.0.1'), Atom('shell')),
-              message=Atom('hello'))
+    node.send_nowait(sender=fake_pid,
+                     receiver=(Atom('erl@127.0.0.1'), Atom('shell')),
+                     message=Atom('hello'))
 
     ev_engine.sleep(3)
 

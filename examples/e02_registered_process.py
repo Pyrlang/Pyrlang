@@ -18,10 +18,9 @@ import logging
 from term import Atom
 from pyrlang.node import Node
 from pyrlang.process import Process
-from colors import color
 
-LOG = logging.getLogger(color("EXAMPLE2", fg='lime'))
-logging.getLogger("").setLevel(logging.DEBUG)
+logging.basicConfig(level=logging.DEBUG)
+LOG = logging.getLogger("--- EXAMPLE2 Send to Python ---")
 
 
 class MyProcess(Process):

@@ -61,10 +61,15 @@ new_context(Node) -> new_context(Node, #{}).
 -spec new_context(node(), map()) -> #pyrlang_ctx{}.
 new_context(Node, Options) ->
     RemotePid = rpc:call(Node, 'pyrlang.notebook', new_context, [Options]),
-    #pyrlang_ctx{
-        node = Node,
-        remote_pid = RemotePid
-    }.
+    case erlang:is_pid(RemotePid) of
+        true ->
+            #pyrlang_ctx{
+                node = Node,
+                remote_pid = RemotePid
+            };
+        false ->
+            erlang:exit({error, RemotePid})
+        end.
 
 
 destroy(#pyrlang_ctx{remote_pid = Pid}) ->

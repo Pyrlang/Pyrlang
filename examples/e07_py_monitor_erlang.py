@@ -36,6 +36,7 @@ class MonitorExample7(Process):
             def exit_fn():
                 n.exit_process(sender=self.pid_, receiver=msg[1],
                                reason=Atom("example7_monitor_exit"))
+
             self.node_db.get_loop().call_later(0.5, exit_fn)
         else:
             LOG.info("MonitorExample7: Incoming %s", msg)
@@ -62,11 +63,11 @@ def main():
 
     LOG.info("Sending {example7, test_monitor, %s} to remote 'example7'" % proc.pid_)
     remote_receiver_name = (Atom('erl@127.0.0.1'), Atom("example7"))
-    send_task = node.send(sender=proc.pid_,
-                          receiver=remote_receiver_name,
-                          message=(Atom("example7"),
-                                   Atom("test_monitor"),
-                                   proc.pid_))
+    send_task = node.send_nowait(sender=proc.pid_,
+                                 receiver=remote_receiver_name,
+                                 message=(Atom("example7"),
+                                          Atom("test_monitor"),
+                                          proc.pid_))
 
     sleep_sec = 5
     LOG.info("Sleep %d sec" % sleep_sec)

@@ -13,11 +13,12 @@
 # limitations under the License.
 import asyncio
 import logging
-from typing import Set, Dict, List, Tuple, Any
+from typing import Set, Dict, Optional
 
+import pyrlang
+from pyrlang import errors, pattern_match
 from pyrlang.node_db import NodeDB
-from pyrlang.match import Match
-from pyrlang import errors
+from pyrlang.pattern_match import Match
 from term.atom import Atom
 from term.pid import Pid
 from term.reference import Reference
@@ -54,7 +55,7 @@ class Process:
                 inbox and call ``self.handle_one_inbox_message`` for every
                 incoming message.
         """
-        self.state='init'
+        self.state = 'init'
         self.passive_ = passive  # type: bool
         """ Having ``passive=True`` will only wake up this
             ``Process`` when a message arrives, to handle it, otherwise it will
@@ -70,12 +71,14 @@ class Process:
         """ Convenience field to see the Node  """
 
         self.inbox_ = asyncio.Queue()  # type: asyncio.Queue
-
-        # used for selective receives
         """ Message queue. Messages are detected by the ``_run``
             loop and handled one by one in ``handle_one_inbox_message()``. 
         """
-        self.__tmp_inbox = asyncio.Queue()  # type: asyncio.Queue
+
+        self.inbox_rejects_ = asyncio.Queue()  # type: asyncio.Queue
+        """ Used for selective receives. Stores messages which did not match while the rest of the
+            inbox is scanned.
+        """
 
         self.pid_ = node_obj.register_new_process(self)
         """ Process identifier for this object. Remember that when creating a 
@@ -105,7 +108,8 @@ class Process:
 
         if not self._match:
             self._match = Match()
-        LOG.debug("Spawned process %s", self.pid_)
+        LOG.debug(f"Spawned process {self.pid_}")
+
         if not self.passive_:
             event_loop = asyncio.get_event_loop()
             event_loop.create_task(self.process_loop())
@@ -129,7 +133,7 @@ class Process:
             if msg:
                 self.handle_one_inbox_message(msg)
 
-        LOG.debug("Process %s process_loop stopped", self.pid_)
+        LOG.debug(f"Process {self.pid_} process_loop stopped")
 
     async def receive(self, match=None, timeout=None, timeout_callback=None):
         if not timeout:
@@ -140,39 +144,40 @@ class Process:
             return await asyncio.wait_for(self._receive(match), timeout)
         except asyncio.TimeoutError:
             if not callable(timeout_callback):
-                emsg = "receive in {} timed out".format(self)
+                emsg = f"receive in {self} timed out"
                 raise errors.ProcessTimeoutError(emsg)
             return timeout_callback()
 
-    async def _receive(self, match=None):
+    async def _receive(self, match: Optional[pattern_match.Match] = None):
         LOG.debug("Starting receive")
         # if no override use default
         if not match:
             match = self._match
-        if not self.__tmp_inbox.empty():
+
+        if not self.inbox_rejects_.empty():
             raise ValueError("temporary inbox not empty")
+
         while True:
             msg = await self.inbox_.get()
-            LOG.debug("\n\ngot inbox {}, {}, {}".format(self, match, msg))
+            LOG.debug(f"New in the inbox {self.pid_} match={match} msg={msg}")
+
             matched_pattern = match(msg)
-            if not matched_pattern:
-                self.__tmp_inbox.put_nowait(msg)
-                self.inbox_.task_done()  # not sure we can say done this early
-                continue
-            self._cleanup_inbox()
-            return matched_pattern.run(msg)
+            if matched_pattern:
+                self._cleanup_inbox()
+                return await matched_pattern.on_match_success(msg)
+
+            self.inbox_rejects_.put_nowait(msg)
+            self.inbox_.task_done()  # not sure we can say done this early
 
     def _cleanup_inbox(self):
-        """
-        move data around in inbox and tmp inbox
-        :return:
+        """ Move data around between inbox and rejects inbox
         """
         while not self.inbox_.empty():
-            self.__tmp_inbox.put_nowait(self.inbox_.get_nowait())
+            self.inbox_rejects_.put_nowait(self.inbox_.get_nowait())
             self.inbox_.task_done()
-        while not self.__tmp_inbox.empty():
-            self.inbox_.put_nowait(self.__tmp_inbox.get_nowait())
-            self.__tmp_inbox.task_done()
+        while not self.inbox_rejects_.empty():
+            self.inbox_.put_nowait(self.inbox_rejects_.get_nowait())
+            self.inbox_rejects_.task_done()
 
     async def handle_signals(self):
         """ Called from Node if the Node knows that there's a signal waiting
@@ -244,7 +249,7 @@ class Process:
         n = self.node_db.get(self.node_name_)
         n.on_exit_process(self.pid_, reason)
 
-    def get_node(self):
+    def get_node(self) -> "pyrlang.Node":
         """ Finds current node from global nodes dict by ``self.node_name_``.
             A convenient way to access the node which holds the current process.
             :rtype: pyrlang2.node.Node

@@ -19,8 +19,8 @@ changes required.
 
     build-library
     examples
-    configuration
     cookbook
+    configuration
     data_types
     calling_python
 
