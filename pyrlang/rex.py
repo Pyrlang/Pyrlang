@@ -14,10 +14,11 @@
 import logging
 import traceback
 
-from pyrlang import pattern_match
-from pyrlang.gen.gen_server import GenServer
-from pyrlang.gen.decorators import call, cast, info
 from term.atom import Atom
+
+from pyrlang import pattern_match
+from pyrlang.gen.decorators import call, cast, info
+from pyrlang.gen.gen_server import GenServer
 
 LOG = logging.getLogger(__name__)
 
@@ -25,18 +26,18 @@ LOG = logging.getLogger(__name__)
 class Rex(GenServer):
     def __init__(self):
         super().__init__()
-        self.get_node().register_name(self, Atom('rex'))
+        self.get_node().register_name(self, Atom("rex"))
 
     @call(1, pattern_match.always_match)
     async def handle_call(self, msg):
-        if type(msg) != tuple or len(msg) != 5 or msg[0] != Atom('call'):
+        if type(msg) != tuple or len(msg) != 5 or msg[0] != Atom("call"):
             LOG.error("rex unknown call msg: %s", msg)
             return
         return act_on_msg(msg)
 
     @cast(1, pattern_match.always_match)
     async def handle_cast(self, msg):
-        if type(msg) != tuple or len(msg) != 5 or msg[0] != Atom('cast'):
+        if type(msg) != tuple or len(msg) != 5 or msg[0] != Atom("cast"):
             LOG.error("rex unknown cast msg: %s", msg)
             return
         act_on_msg(msg)
@@ -44,9 +45,9 @@ class Rex(GenServer):
     @info(1, pattern_match.always_match)
     async def handle_info(self, msg):
         # For {Pid, 'features_request'} we reply with {features_reply, node(), [erpc]}
-        if type(msg) == tuple and len(msg) == 2 and msg[1] == Atom('features_request'):
+        if type(msg) == tuple and len(msg) == 2 and msg[1] == Atom("features_request"):
             node = self.get_node()
-            reply = (Atom('features_reply'), node.node_name_, [Atom('erpc')])
+            reply = (Atom("features_reply"), node.node_name_, [Atom("erpc")])
             sender = msg[0]
             LOG.info(f"Responding to {sender} with features {reply}")
             return await node.send(None, sender, reply)
@@ -65,15 +66,16 @@ def act_on_msg(msg):
 def execute(mod, fun, args, traceback_depth=5):
     try:
         # we use fromlist so we get the deepest module back
-        pmod = __import__(mod, fromlist=['no_use'])
+        pmod = __import__(mod, fromlist=["no_use"])
         pfun = getattr(pmod, fun)
         return pfun(*args)
     except Exception as e:
         if traceback_depth > 0:
             e.traceback = traceback.format_exc(traceback_depth)
-        LOG.exception("got an exception when executing RPC call %s.%s(*%s)",
-                      mod, fun, args)
+        LOG.exception(
+            "got an exception when executing RPC call %s.%s(*%s)", mod, fun, args
+        )
         return e
 
 
-__all__ = ['Rex']
+__all__ = ["Rex"]

@@ -11,8 +11,9 @@
 #
 import logging
 
-from pyrlang.node import Node
 from term import Atom
+
+from pyrlang.node import Node
 
 logging.basicConfig(level=logging.INFO)
 LOG = logging.getLogger("--- EXAMPLE1 Send to Erlang ---")
@@ -24,11 +25,15 @@ async def example_main(node):
     # To be able to send to Erlang shell by name first give it a registered
     # name: `erlang:register(shell, self()).`
     # To see an incoming message in shell: `flush().`
-    LOG.info("Sending to 'shell' at erl@127.0.0.1. "
-             "Please switch to Erlang shell and type `flush().` to receive the hello.")
-    await node.send(sender=fake_pid,
-                    receiver=(Atom('erl@127.0.0.1'), Atom('shell')),
-                    message=Atom('hello'))
+    LOG.info(
+        "Sending to 'shell' at erl@127.0.0.1. "
+        "Please switch to Erlang shell and type `flush().` to receive the hello."
+    )
+    await node.send(
+        sender=fake_pid,
+        receiver=(Atom("erl@127.0.0.1"), Atom("shell")),
+        message=Atom("hello"),
+    )
     LOG.info("Done")
 
 

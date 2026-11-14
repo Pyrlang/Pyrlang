@@ -1,4 +1,3 @@
-
 class NodeDB:
     """
     A singleton class for keeping track of the nodes that created withing
@@ -9,6 +8,7 @@ class NodeDB:
     by default but still give some options if you really know what you're doing.
 
     """
+
     __singleton = None
 
     def __new__(cls):
@@ -66,8 +66,9 @@ class NodeDB:
         needs to be deactivated first
         """
         if self.__active_node is not None:
-            raise AttributeError("there is already an active node: "
-                                 "{}".format(self.__active_node))
+            raise AttributeError(
+                "there is already an active node: " "{}".format(self.__active_node)
+            )
         node_name = self._get_key(node)
         if node_name not in self.__db:
             raise AttributeError("node {} not in database".format(node))
@@ -93,4 +94,3 @@ class NodeDB:
         if key == self.__active_node:
             self.deactivate(node)
         self.__db.pop(key)
-

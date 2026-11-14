@@ -21,17 +21,18 @@ the classes `CallDecorator`, `CastDecorator`, `InfoDecorator` instead
 """
 
 import asyncio
+import logging
 from typing import Optional
 
 from pyrlang.pattern_match import Pattern
 
-import logging
 LOG = logging.getLogger(__name__)
 
 
 def async_wrapper_factory(fun):
     async def async_wrapper(*args, **kwargs):
         return fun(*args, **kwargs)
+
     return async_wrapper
 
 
@@ -39,11 +40,13 @@ class HandleDecorator(object):
     """
     Base class for handler Decorators, don't use directly
     """
+
     handler_type = None  # type: Optional[str]
 
     def __init__(self, order, pattern=None):
         if not pattern:
             import warnings
+
             warnings.warn(DeprecationWarning("you should specify order"))
             pattern = order
             # high but not ensured highest this should be
@@ -55,9 +58,9 @@ class HandleDecorator(object):
 
     def __call__(self, fun):
         if not asyncio.iscoroutinefunction(fun):
-            LOG.debug("function %s is a handle_%s and is not async",
-                      fun,
-                      self.handler_type)
+            LOG.debug(
+                "function %s is a handle_%s and is not async", fun, self.handler_type
+            )
             fun = async_wrapper_factory(fun)
 
         fun._gen_handler = self.handler_type
@@ -87,7 +90,8 @@ class CallDecorator(HandleDecorator):
     handle_call decorator, decorate functions that should be part of the
     handle_call matching
     """
-    handler_type = 'call'  # type: Optional[str]
+
+    handler_type = "call"  # type: Optional[str]
 
     @staticmethod
     def _pattern_run_fun_factory(fun):
@@ -99,7 +103,7 @@ class CallDecorator(HandleDecorator):
             :param msg: 3 (Atom('$gen_call'), (sender, mref), message)
             :return: function that takes a message
             """
-            (sender, mref) = msg[1]
+            sender, mref = msg[1]
             res = await fun(gs_instance, msg[2])
             n = gs_instance.get_node()
             pid = gs_instance.pid_
@@ -118,7 +122,8 @@ class CastDecorator(HandleDecorator):
     handle_cast decorator, decorate functions that should be part of the
     handle_cast matching
     """
-    handler_type = 'cast'
+
+    handler_type = "cast"
 
     @staticmethod
     def _pattern_run_fun_factory(fun):
@@ -151,11 +156,10 @@ class InfoDecorator(HandleDecorator):
     handle_info decorator, decorate functions that should be part of the
     handle_info matching
     """
-    handler_type = 'info'
+
+    handler_type = "info"
 
 
 def info(*args, **kwargs):
     """wrapper function around the `InfoDecorator` class"""
     return InfoDecorator(*args, **kwargs)
-
-

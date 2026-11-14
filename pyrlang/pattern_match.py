@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
-from typing import Union, Callable, Any, Awaitable, Optional, Literal
+from typing import Any, Awaitable, Callable, Literal, Optional, Union
 
 from term.basetypes import Term
 
@@ -44,8 +44,11 @@ class Pattern(object):
     This is typically done in the process receive handler, but potential uses are not limited to it.
     """
 
-    def __init__(self, match_fun: Optional[MatchFnType] = None,
-                 match_success_fun: Optional[MatchHandlerFnType] = None):
+    def __init__(
+        self,
+        match_fun: Optional[MatchFnType] = None,
+        match_success_fun: Optional[MatchHandlerFnType] = None,
+    ):
         if not match_fun:
             match_fun = always_match
         elif not callable(match_fun):
@@ -60,11 +63,11 @@ class Pattern(object):
         self._match_success_fun = match_success_fun  # type: MatchHandlerFnType
 
     def is_match(self, data: Term) -> bool:
-        """ This checks whether 'data' matches something we expect. """
+        """This checks whether 'data' matches something we expect."""
         return self._match_fun(data)
 
     async def on_match_success(self, data: Term) -> Any:
-        """ This should be called on the successful match. """
+        """This should be called on the successful match."""
         x = self._match_success_fun(data)
         LOG.debug(f"----3 match handler returned {x}")
         return await x

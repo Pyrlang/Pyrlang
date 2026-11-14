@@ -23,23 +23,27 @@ def start_pyrlang():
     variables documented at :doc:`../configuration`.
     """
     import os
+
     level = os.getenv("PYRLANG_LOG_LEVEL", "")
-    if level and level in ['CRITICAL', 'ERROR', 'WARNING', 'INFO', 'DEBUG',
-                           'NOTSET']:
+    if level and level in ["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG", "NOTSET"]:
         the_logger = logging.getLogger("pyrlang")
         the_logger.setLevel(getattr(logging, level))
 
-    if os.getenv("PYRLANG_ENABLE_LOG_FORMAT", "no").lower() in ["1", "yes",
-                                                                "true", "on"]:
-        log_fmt = '%(asctime)-15s [%(name)s] %(module)s:%(lineno)i: %(message)s'
+    if os.getenv("PYRLANG_ENABLE_LOG_FORMAT", "no").lower() in [
+        "1",
+        "yes",
+        "true",
+        "on",
+    ]:
+        log_fmt = "%(asctime)-15s [%(name)s] %(module)s:%(lineno)i: %(message)s"
         logging.basicConfig(format=log_fmt)
 
 
 def as_str(x: Union[bytes, str, Atom]):
-    """ Given byte string, or string, or :py:class:`~Pyrlang.Term.atom.Atom`
-        extracts a string from it. Bytes are interpreted as ASCII/Latin-1.
+    """Given byte string, or string, or :py:class:`~Pyrlang.Term.atom.Atom`
+    extracts a string from it. Bytes are interpreted as ASCII/Latin-1.
 
-        :raises Exception: if argument is not bytes, string or Atom
+    :raises Exception: if argument is not bytes, string or Atom
     """
     if isinstance(x, bytes):
         return x.decode("latin1")

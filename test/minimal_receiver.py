@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 from term import Atom
-from pyrlang import Process, Node
+
 from pyrlang import AsyncioEngine as Engine
+from pyrlang import Node, Process
 
 
 class Receiver(Process):
@@ -16,15 +17,13 @@ class Receiver(Process):
         print("Received", msg)
 
     def process_loop(self) -> bool:
-        """ Returns True to continue running. False to stop. """
+        """Returns True to continue running. False to stop."""
         self.handle_inbox()
 
         return not self.is_exiting_
 
 
 event_engine = Engine()
-node = Node(node_name="receiver@127.0.0.1",
-            cookie="COOKIE",
-            engine=event_engine)
+node = Node(node_name="receiver@127.0.0.1", cookie="COOKIE", engine=event_engine)
 receiver = Receiver(node)
 event_engine.run_forever()

@@ -8,15 +8,16 @@
 # Run: `make example7a` in one terminal window, then `make example7b` in another
 #
 
-import logging
 import asyncio
+import logging
 
+from colors import color
 from term import Atom
+
 from pyrlang.node import Node
 from pyrlang.process import Process
-from colors import color
 
-LOG = logging.getLogger(color("EXAMPLE7", fg='lime'))
+LOG = logging.getLogger(color("EXAMPLE7", fg="lime"))
 logging.getLogger("").setLevel(logging.DEBUG)
 
 
@@ -34,8 +35,11 @@ class MonitorExample7(Process):
             n.monitor_process(self.pid_, msg[1])
 
             def exit_fn():
-                n.exit_process(sender=self.pid_, receiver=msg[1],
-                               reason=Atom("example7_monitor_exit"))
+                n.exit_process(
+                    sender=self.pid_,
+                    receiver=msg[1],
+                    reason=Atom("example7_monitor_exit"),
+                )
 
             self.node_db.get_loop().call_later(0.5, exit_fn)
         else:
@@ -62,12 +66,12 @@ def main():
     proc = MonitorExample7()
 
     LOG.info("Sending {example7, test_monitor, %s} to remote 'example7'" % proc.pid_)
-    remote_receiver_name = (Atom('erl@127.0.0.1'), Atom("example7"))
-    send_task = node.send_nowait(sender=proc.pid_,
-                                 receiver=remote_receiver_name,
-                                 message=(Atom("example7"),
-                                          Atom("test_monitor"),
-                                          proc.pid_))
+    remote_receiver_name = (Atom("erl@127.0.0.1"), Atom("example7"))
+    send_task = node.send_nowait(
+        sender=proc.pid_,
+        receiver=remote_receiver_name,
+        message=(Atom("example7"), Atom("test_monitor"), proc.pid_),
+    )
 
     sleep_sec = 5
     LOG.info("Sleep %d sec" % sleep_sec)
@@ -77,8 +81,11 @@ def main():
     #
     def stop_task():
         LOG.info(color("Stopping remote loop", fg="red"))
-        node.send_nowait(sender=proc.pid_, receiver=remote_receiver_name,
-                         message=(Atom("example7"), Atom("stop")))
+        node.send_nowait(
+            sender=proc.pid_,
+            receiver=remote_receiver_name,
+            message=(Atom("example7"), Atom("stop")),
+        )
 
     def destroy_task():
         LOG.error("Destroying")

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-""" Example of how to inherit from GenServer:
+"""Example of how to inherit from GenServer:
 
 .. code-block:: python
 
@@ -23,15 +23,15 @@
         def hello(self):
             return self.pid_
 """
-from typing import Optional
-
-from pyrlang.process import Process
-from pyrlang.pattern_match import Match
-from term import Atom
 
 import logging
+from typing import Optional
 
+from term import Atom
 from term.basetypes import Term
+
+from pyrlang.pattern_match import Match
+from pyrlang.process import Process
 
 LOG = logging.getLogger(__name__)
 
@@ -41,6 +41,7 @@ def _atom_match_factory(atom: Atom):
     Creates and returns a function closure, which takes 1 parameter and checks whether it
     is a tuple and its first element is equal to the given Atom()
     """
+
     def simple_match(msg):
         return type(msg) == tuple and len(msg) > 0 and msg[0] == atom
 
@@ -64,9 +65,9 @@ class GenServerMeta(type):
         cls._info_match = Match(never_match)
 
         patterns = {
-            'call': [],
-            'cast': [],
-            'info': [],
+            "call": [],
+            "cast": [],
+            "info": [],
         }
         for attr in nmspc.values():
             cls._maybe_add_pattern(attr, patterns)
@@ -92,11 +93,11 @@ class GenServerMeta(type):
         :param patterns: the dict of lists that we add patterns to
         :return: None
         """
-        handler_type = getattr(attr, '_gen_handler', False)
+        handler_type = getattr(attr, "_gen_handler", False)
 
         if not handler_type:
             return
-        if handler_type not in ['call', 'cast', 'info']:
+        if handler_type not in ["call", "cast", "info"]:
             raise AttributeError(f"unknown handler type {handler_type}")
 
         o = attr._gen_order
@@ -107,22 +108,24 @@ class GenServerMeta(type):
 
 class GenServer(Process, metaclass=GenServerMeta):
     def __init__(self):
-        self.state = 'init'
+        self.state = "init"
         super().__init__()
 
         self.__timeout_coro = None
 
-        call_match = _atom_match_factory(Atom('$gen_call'))
-        cast_match = _atom_match_factory(Atom('$gen_cast'))
-        self._match = Match([
-            (call_match, self._match_handle_call),
-            (cast_match, self._match_handle_cast),
-            (None, self._match_handle_info)  # always match
-        ])  # type: Optional[Match]
+        call_match = _atom_match_factory(Atom("$gen_call"))
+        cast_match = _atom_match_factory(Atom("$gen_cast"))
+        self._match = Match(
+            [
+                (call_match, self._match_handle_call),
+                (cast_match, self._match_handle_cast),
+                (None, self._match_handle_info),  # always match
+            ]
+        )  # type: Optional[Match]
 
     def _timeout(self):
         """Internal function see `timeout`"""
-        self.inbox_.put_nowait(Atom('timeout'))
+        self.inbox_.put_nowait(Atom("timeout"))
 
     def timeout(self, seconds=None):
         """
@@ -138,14 +141,14 @@ class GenServer(Process, metaclass=GenServerMeta):
         self.__timeout_coro = e.call_later(seconds, self._timeout)
 
     async def process_loop(self):
-        """ Polls inbox in an endless loop.
-            .. note::
+        """Polls inbox in an endless loop.
+        .. note::
 
-                This will not be executed if the process was constructed with
-                ``passive=True`` (the default). Passive processes should read
-                their inbox directly from ``self.inbox_``.
+            This will not be executed if the process was constructed with
+            ``passive=True`` (the default). Passive processes should read
+            their inbox directly from ``self.inbox_``.
         """
-        self.state = 'running'
+        self.state = "running"
         while not self.is_exiting_:
             # If any messages have been handled recently, do not sleep
             # Else if no messages, sleep for some short time
@@ -160,6 +163,7 @@ class GenServer(Process, metaclass=GenServerMeta):
             # todo: make this if thing in meta class so that we only evaluate
             #       this once
             import asyncio
+
             if asyncio.iscoroutinefunction(fun):
                 # since fun will be returned by a function that only have access
                 # to the Class rather than the instance, we have to send `self`
@@ -169,7 +173,7 @@ class GenServer(Process, metaclass=GenServerMeta):
                 fun(self, args)
 
         LOG.debug("Process %s process_loop stopped", self.pid_)
-        self.state = 'exiting'
+        self.state = "exiting"
 
     async def _match_handle_call(self, msg: Term):
         p = self._call_match(msg[2])
@@ -219,12 +223,9 @@ class GenServerInterface(object):
 
     async def _do_call(self, label, request, timeout):
         calling_pid = self._calling_process.pid_
-        m_ref = self._node.monitor_process(calling_pid,
-                                           self._destination_pid)
+        m_ref = self._node.monitor_process(calling_pid, self._destination_pid)
         msg = (label, (calling_pid, m_ref), request)
-        await self._node.send(calling_pid,
-                              self._destination_pid,
-                              msg)
+        await self._node.send(calling_pid, self._destination_pid, msg)
 
         def pattern(in_msg):
             if type(in_msg) != tuple:
@@ -241,11 +242,11 @@ class GenServerInterface(object):
         return res
 
     async def call(self, request, timeout=5):
-        return await self._do_call(Atom('$gen_call'), request, timeout)
+        return await self._do_call(Atom("$gen_call"), request, timeout)
 
     async def cast(self, request):
         calling_pid = self._calling_process.pid_
-        msg = (Atom('$gen_cast'), request)
+        msg = (Atom("$gen_cast"), request)
         await self._node.send(calling_pid, self._destination_pid, msg)
 
     def cast_nowait(self, request):

@@ -1,16 +1,16 @@
 # Starts a pynode and registers a pyrlang gen_serevr process
 # then wait and let the erlang part do it's job
 
-from pyrlang.node import Node
-from pyrlang.gen.gen_server import GenServer, GenServerInterface
-from pyrlang.gen.decorators import call, cast, info
+import logging
 
+from colors import color
 from term import Atom
 
-import logging
-from colors import color
+from pyrlang.gen.decorators import call, cast, info
+from pyrlang.gen.gen_server import GenServer, GenServerInterface
+from pyrlang.node import Node
 
-LOG = logging.getLogger(color("EXAMPLE1", fg='lime'))
+LOG = logging.getLogger(color("EXAMPLE1", fg="lime"))
 logging.getLogger("").setLevel(logging.DEBUG)
 
 
@@ -18,11 +18,12 @@ class Server(GenServer):
     """
     Simple GenServer class that handles some data
     """
+
     def __init__(self):
         super().__init__()
         mypid = self.pid_
         n = self.get_node()
-        n.register_name(self, Atom('pysrv'))
+        n.register_name(self, Atom("pysrv"))
         n.send_nowait(mypid, mypid, "register")
         self.other_pid = None
 
@@ -31,17 +32,17 @@ class Server(GenServer):
         LOG.info("got unknown call")
         return "don't understand"
 
-    @call(1, lambda msg: msg == Atom('who_are_you'))
+    @call(1, lambda msg: msg == Atom("who_are_you"))
     def who_are_you(self, msg):
         LOG.info("got who are you question")
         return self.get_node().node_name_
 
-    @call(2, lambda msg: msg == Atom('who_is_the_other_one'))
+    @call(2, lambda msg: msg == Atom("who_is_the_other_one"))
     async def names_do_not_matter(self, msg):
         if not self.other_pid:
             return "don't know yet"
         gsi = GenServerInterface(self, self.other_pid)
-        res = await gsi.call(Atom('who_are_you'))
+        res = await gsi.call(Atom("who_are_you"))
         LOG.info("got response for who are you %s", res)
         return "The other one is", res
 
@@ -59,12 +60,12 @@ class Server(GenServer):
     def handle_info(self, msg):
         LOG.info("got unknown info %s", msg)
 
-    @info(0, lambda msg: msg == 'register')
+    @info(0, lambda msg: msg == "register")
     def register(self, msg):
         LOG.info("registering with erl node")
         n = self.get_node()
-        dest = (Atom('erl@127.0.0.1'), Atom('example8'))
-        n.send_nowait(self.pid_, dest, (Atom('register'), self.pid_))
+        dest = (Atom("erl@127.0.0.1"), Atom("example8"))
+        n.send_nowait(self.pid_, dest, (Atom("register"), self.pid_))
 
 
 def init_server():
@@ -80,11 +81,11 @@ def init(name):
 
 def main():
     import sys
+
     name = sys.argv[1]
     n = init(name)
     n.run()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
-
