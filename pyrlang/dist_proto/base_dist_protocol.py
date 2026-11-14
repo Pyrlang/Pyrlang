@@ -19,13 +19,17 @@ import logging
 import struct
 import time
 from hashlib import md5
-from typing import Optional, Tuple
+from typing import TYPE_CHECKING, Any, NoReturn, Optional, Tuple, Union
 
 from term import codec, util
 from term.atom import Atom
+from term.pid import Pid
 
 from pyrlang.errors import DistributionError
 from pyrlang.node_db import NodeDB
+
+if TYPE_CHECKING:
+    from pyrlang.node import Node
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(logging.INFO)
@@ -89,7 +93,7 @@ class BaseDistProtocol(asyncio.Protocol):
 
     node_db = NodeDB()
 
-    def __init__(self, node_name: str):
+    def __init__(self, node_name: str) -> None:
         """Create connection handler object."""
         super().__init__()
 
@@ -100,35 +104,35 @@ class BaseDistProtocol(asyncio.Protocol):
         """ Packet size header is variable, 2 bytes before handshake is finished
             and 4 bytes afterwards. """
 
-        self.addr_ = None  # type: Optional[Tuple[str, int]]
+        self.addr_: Optional[Tuple[str, int]] = None
 
-        self.inbox_ = asyncio.Queue()  # type: asyncio.Queue
+        self.inbox_: asyncio.Queue[tuple[Any, ...]] = asyncio.Queue()
         """ Inbox is used to ask the connection to do something. """
 
-        self.dist_vsn_ = None  # type: Optional[int]
+        self.dist_vsn_: Optional[int] = None
         """ Protocol version range supported by the remote peer and us.
             Erlang/OTP since R6B supports protocol version 5.
             In OTP-23 protocol version 6 was added as optional,
             which became mandatory in OTP-25. """
 
         self.peer_flags_ = 0
-        self.peer_name_ = None  # type: Optional[str]
-        self.my_challenge_ = None  # type: Optional[int]
+        self.peer_name_: Optional[str] = None
+        self.my_challenge_: Optional[int] = None
 
         self.state_ = self.DISCONNECTED
         """ FSM state for the protocol state-machine. """
 
-        self.transport_ = None  # type: Optional[asyncio.Transport]
+        self.transport_: Optional[asyncio.Transport] = None
         self.unconsumed_data_ = b""
 
         self._last_interaction = time.time()
 
-    def destroy(self):
+    def destroy(self) -> None:
         if self.transport_ is not None:
             self.transport_.close()
             self.transport_ = None
 
-    def connection_made(self, transport: asyncio.BaseTransport):
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
         """Connection has been accepted and established (callback)."""
         # Ping the remote periodically if our state is CONNECTED
         self._schedule_periodic_ping_remote()
@@ -180,46 +184,47 @@ class BaseDistProtocol(asyncio.Protocol):
     def on_packet(self, data: bytes) -> bytes:
         raise NotImplementedError()
 
-    def get_node(self):
+    def get_node(self) -> "Node":
         """Use this to get access to the Pyrlang node which owns this protocol.
         :rtype: pyrlang2.node.Node
         """
         return self.node_db.get(self.node_name_)
 
-    def connection_lost(self, _exc):
+    def connection_lost(self, _exc: Optional[Exception]) -> None:
         """Handler is called when the client has disconnected"""
         self.state_ = self.DISCONNECTED
 
         if self.peer_name_ is not None:
             # self._inform_local_node(("node_disconnected", self.peer_name_))
             n = self.node_db.get(self.node_name_)
-            n.unregister_dist_node(self.addr_)
+            # Pre-existing bug: dist_nodes_ is keyed by peer name, not address.
+            n.unregister_dist_node(self.addr_)  # type: ignore[arg-type]
 
-    def _inform_local_node(self, msg):
+    def _inform_local_node(self, msg: Any) -> None:
         self.get_node().inbox_.put_nowait(msg)
 
-    def _send_packet2(self, content: bytes):
+    def _send_packet2(self, content: bytes) -> None:
         """Send a handshake-time status message with a 2 byte length prefix"""
         LOG.debug("out %d: %s", len(content), content)
         msg = struct.pack(">H", len(content)) + content
         if self.transport_ is None:
-            return self.raise_protocol_error(
+            self.raise_protocol_error(
                 "Transport is None in _send_packet2 [internal error]"
             )
         else:
             self.transport_.write(msg)
 
-    def _send_packet4(self, content: bytes):
+    def _send_packet4(self, content: bytes) -> None:
         """Send a connection-time status message with a 4 byte length prefix"""
         LOG.debug("out %d: %s", len(content), content)
         msg = struct.pack(">I", len(content)) + content
         if self.transport_ is None:
-            return self.raise_protocol_error(
+            self.raise_protocol_error(
                 "Transport is None in _send_packet4 [internal error]"
             )
         self.transport_.write(msg)
 
-    async def on_passthrough_message(self, control_term, msg_term):
+    async def on_passthrough_message(self, control_term: Any, msg_term: Any) -> None:
         """On incoming 'p' message with control and data, handle it.
         :raises DistributionError: when 'p' message is not a tuple
         """
@@ -253,7 +258,9 @@ class BaseDistProtocol(asyncio.Protocol):
             from pyrlang.errors import ProcessNotFoundError
 
             try:
-                return n.monitor_process(origin_pid=sender, target=target, ref=ref)
+                return n.monitor_process(  # type: ignore[return-value]  # unused result
+                    origin_pid=sender, target=target, ref=ref
+                )
             except ProcessNotFoundError:
                 pass
 
@@ -262,7 +269,10 @@ class BaseDistProtocol(asyncio.Protocol):
             from pyrlang.errors import ProcessNotFoundError
 
             try:
-                return n.demonitor_process(origin_pid=sender, target=target, ref=ref)
+                # Pre-existing bug: the coroutine is returned, not awaited.
+                return n.demonitor_process(  # type: ignore[return-value]
+                    origin_pid=sender, target=target, ref=ref
+                )
             except ProcessNotFoundError:
                 pass
 
@@ -280,13 +290,13 @@ class BaseDistProtocol(asyncio.Protocol):
         else:
             LOG.error("Unhandled 'p' message: %s; %s", control_term, msg_term)
 
-    async def listen_on_inbox(self):
+    async def listen_on_inbox(self) -> None:
         while True:
             msg = await self.inbox_.get()
             self._handle_one_inbox_message(msg)
             self.inbox_.task_done()
 
-    def _periodic_ping_remote(self):
+    def _periodic_ping_remote(self) -> None:
         if not self.transport_ or self.transport_.is_closing():
             return
         self._schedule_periodic_ping_remote()
@@ -295,10 +305,10 @@ class BaseDistProtocol(asyncio.Protocol):
             LOG.debug("sending periodic ping for %s", self)
             self._send_packet4(b"")
 
-    def _schedule_periodic_ping_remote(self):
+    def _schedule_periodic_ping_remote(self) -> None:
         asyncio.get_event_loop().call_later(15.0, self._periodic_ping_remote)
 
-    def _periodic_alive_check(self):
+    def _periodic_alive_check(self) -> None:
         if not self.transport_ or self.transport_.is_closing():
             return
         self._schedule_periodic_alive_check()
@@ -309,10 +319,10 @@ class BaseDistProtocol(asyncio.Protocol):
         if t > 30:
             self.destroy()
 
-    def _schedule_periodic_alive_check(self):
+    def _schedule_periodic_alive_check(self) -> None:
         asyncio.get_event_loop().call_later(20, self._periodic_alive_check)
 
-    def _handle_one_inbox_message(self, m):
+    def _handle_one_inbox_message(self, m: tuple[Any, ...]) -> None:
         # Send a ('send', Dst, Msg) to deliver a message to the other side
         if m[0] == "send":
             _, from_pid, dst, msg = m
@@ -348,7 +358,9 @@ class BaseDistProtocol(asyncio.Protocol):
         LOG.error("Unhandled message to InConnection %s", m)
 
     @staticmethod
-    def _control_term_send(from_pid, dst):
+    def _control_term_send(
+        from_pid: Optional[Pid], dst: Union[Atom, Pid]
+    ) -> tuple[Any, ...]:
         """Creates a control term for dist protocol.
 
         :type from_pid: term.pid.Pid
@@ -359,7 +371,7 @@ class BaseDistProtocol(asyncio.Protocol):
         else:
             return CONTROL_TERM_SEND, Atom(""), dst
 
-    def _control_message(self, ctrl, msg):
+    def _control_message(self, ctrl: tuple[Any, ...], msg: Any) -> None:
         """Pack a control message and a regular message (can be None) together
         and send them over the connection
         """
@@ -375,7 +387,7 @@ class BaseDistProtocol(asyncio.Protocol):
         result = md5(bytes(cookie, "ascii") + bytes(str(challenge), "ascii")).digest()
         return result
 
-    def raise_protocol_error(self, msg):
+    def raise_protocol_error(self, msg: str) -> NoReturn:
         LOG.error("Error: %s (state %s)", msg, self.state_)
         raise DistributionError(msg=msg)
 
@@ -416,7 +428,7 @@ class BaseDistProtocol(asyncio.Protocol):
 
         return self.raise_protocol_error("Unexpected dist message type: %s" % msg_type)
 
-    def report_dist_connected(self):
+    def report_dist_connected(self) -> None:
         assert self.peer_name_ is not None
         LOG.info("Connected to %s", self.peer_name_)
         # self._inform_local_node(('node_connected', self.peer_name_, self))

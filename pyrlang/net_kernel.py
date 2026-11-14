@@ -15,6 +15,7 @@
 import logging
 
 from term.atom import Atom
+from term.basetypes import Term
 
 from pyrlang.gen.decorators import call
 from pyrlang.gen.gen_server import GenServer
@@ -35,7 +36,7 @@ class NetKernel(GenServer):
     @call(
         lambda msg: type(msg) == tuple and len(msg) == 2 and msg[0] == Atom("is_auth")
     )
-    def is_auth(self, msg):
+    def is_auth(self, msg: Term) -> Atom:
         return Atom("yes")
 
 

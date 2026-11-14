@@ -24,25 +24,26 @@
             return self.pid_
 """
 
+import asyncio
 import logging
-from typing import Optional
+from typing import Any, Callable, Optional
 
-from term import Atom
+from term import Atom, Pid
 from term.basetypes import Term
 
-from pyrlang.pattern_match import Match
+from pyrlang.pattern_match import Match, Pattern
 from pyrlang.process import Process
 
 LOG = logging.getLogger(__name__)
 
 
-def _atom_match_factory(atom: Atom):
+def _atom_match_factory(atom: Atom) -> Callable[[Any], bool]:
     """
     Creates and returns a function closure, which takes 1 parameter and checks whether it
     is a tuple and its first element is equal to the given Atom()
     """
 
-    def simple_match(msg):
+    def simple_match(msg: Any) -> bool:
         return type(msg) == tuple and len(msg) > 0 and msg[0] == atom
 
     return simple_match
@@ -56,7 +57,9 @@ class GenServerMeta(type):
     match functions
     """
 
-    def __init__(cls, name, bases, nmspc):
+    def __init__(
+        cls, name: str, bases: tuple[type, ...], nmspc: dict[str, Any]
+    ) -> None:
         super().__init__(name, bases, nmspc)
 
         never_match = [(lambda x: False, lambda x: None)]
@@ -64,7 +67,7 @@ class GenServerMeta(type):
         cls._cast_match = Match(never_match)
         cls._info_match = Match(never_match)
 
-        patterns = {
+        patterns: dict[str, list[tuple[Any, Pattern]]] = {
             "call": [],
             "cast": [],
             "info": [],
@@ -75,18 +78,21 @@ class GenServerMeta(type):
         for handler_type, type_patterns in patterns.items():
             cls._finalize_match(handler_type, type_patterns)
 
-    def _finalize_match(cls, handler_type, type_patterns):
+    def _finalize_match(
+        cls, handler_type: str, type_patterns: list[tuple[Any, Pattern]]
+    ) -> None:
         if not type_patterns:
             return
 
         attr_name = f"_{handler_type}_match"
         type_patterns.sort(key=lambda tp: tp[0])
-        type_patterns = [tp[1] for tp in type_patterns]
-        m = Match(type_patterns)
+        m = Match([tp[1] for tp in type_patterns])
         setattr(cls, attr_name, m)
 
     @staticmethod
-    def _maybe_add_pattern(attr, patterns):
+    def _maybe_add_pattern(
+        attr: Any, patterns: dict[str, list[tuple[Any, Pattern]]]
+    ) -> None:
         """
         add functions pattern to res (no return but side effects)
         :param attr: attr that might be added
@@ -107,11 +113,16 @@ class GenServerMeta(type):
 
 
 class GenServer(Process, metaclass=GenServerMeta):
-    def __init__(self):
+    # Set on each class by GenServerMeta.
+    _call_match: Match
+    _cast_match: Match
+    _info_match: Match
+
+    def __init__(self) -> None:
         self.state = "init"
         super().__init__()
 
-        self.__timeout_coro = None
+        self.__timeout_coro: Optional[asyncio.TimerHandle] = None
 
         call_match = _atom_match_factory(Atom("$gen_call"))
         cast_match = _atom_match_factory(Atom("$gen_cast"))
@@ -121,13 +132,13 @@ class GenServer(Process, metaclass=GenServerMeta):
                 (cast_match, self._match_handle_cast),
                 (None, self._match_handle_info),  # always match
             ]
-        )  # type: Optional[Match]
+        )
 
-    def _timeout(self):
+    def _timeout(self) -> None:
         """Internal function see `timeout`"""
         self.inbox_.put_nowait(Atom("timeout"))
 
-    def timeout(self, seconds=None):
+    def timeout(self, seconds: Optional[float] = None) -> None:
         """
         set the gen_server timeout, will generate inbox `Atom('timeout')`
         :param seconds:
@@ -140,7 +151,7 @@ class GenServer(Process, metaclass=GenServerMeta):
         e = self.get_node().get_loop()
         self.__timeout_coro = e.call_later(seconds, self._timeout)
 
-    async def process_loop(self):
+    async def process_loop(self) -> None:
         """Polls inbox in an endless loop.
         .. note::
 
@@ -162,8 +173,6 @@ class GenServer(Process, metaclass=GenServerMeta):
             fun, args = msg
             # todo: make this if thing in meta class so that we only evaluate
             #       this once
-            import asyncio
-
             if asyncio.iscoroutinefunction(fun):
                 # since fun will be returned by a function that only have access
                 # to the Class rather than the instance, we have to send `self`
@@ -175,21 +184,21 @@ class GenServer(Process, metaclass=GenServerMeta):
         LOG.debug("Process %s process_loop stopped", self.pid_)
         self.state = "exiting"
 
-    async def _match_handle_call(self, msg: Term):
+    async def _match_handle_call(self, msg: Any) -> Any:
         p = self._call_match(msg[2])
         if not p:
             LOG.debug(f"handle_call: no matched function found for {self}")
             return
         return await p.on_match_success(msg)
 
-    async def _match_handle_cast(self, msg: Term):
+    async def _match_handle_cast(self, msg: Any) -> Any:
         p = self._cast_match(msg[1])
         if not p:
             LOG.debug(f"handle_cast: no matched function found for {self}")
             return
         return await p.on_match_success(msg)
 
-    async def _match_handle_info(self, msg: Term):
+    async def _match_handle_info(self, msg: Any) -> Any:
         p = self._info_match(msg)
         if not p:
             LOG.debug(f"handle_info: no matched function found for {self}")
@@ -216,18 +225,20 @@ class GenServerInterface(object):
     the functions, hiding the gen_server methods, just like in erlang
     """
 
-    def __init__(self, calling_process: Process, destination_pid):
+    def __init__(self, calling_process: Process, destination_pid: Pid) -> None:
         self._calling_process = calling_process
         self._destination_pid = destination_pid
         self._node = calling_process.get_node()
 
-    async def _do_call(self, label, request, timeout):
+    async def _do_call(
+        self, label: Atom, request: Any, timeout: Optional[float]
+    ) -> Any:
         calling_pid = self._calling_process.pid_
         m_ref = self._node.monitor_process(calling_pid, self._destination_pid)
         msg = (label, (calling_pid, m_ref), request)
         await self._node.send(calling_pid, self._destination_pid, msg)
 
-        def pattern(in_msg):
+        def pattern(in_msg: Any) -> bool:
             if type(in_msg) != tuple:
                 return False
             if len(in_msg) != 2:
@@ -241,13 +252,13 @@ class GenServerInterface(object):
         await self._node.demonitor_process(calling_pid, self._destination_pid, m_ref)
         return res
 
-    async def call(self, request, timeout=5):
+    async def call(self, request: Any, timeout: Optional[float] = 5) -> Any:
         return await self._do_call(Atom("$gen_call"), request, timeout)
 
-    async def cast(self, request):
+    async def cast(self, request: Any) -> None:
         calling_pid = self._calling_process.pid_
         msg = (Atom("$gen_cast"), request)
         await self._node.send(calling_pid, self._destination_pid, msg)
 
-    def cast_nowait(self, request):
+    def cast_nowait(self, request: Any) -> None:
         self._node.get_loop().create_task(self.cast(request))

@@ -40,6 +40,27 @@ commit = true
 tag = true
 push = true
 
+[tool.black]
+# The planned Python floor (decision 2 in .agents/00-plan.md); the
+# requires-python bump follows in its own commit.
+target-version = ["py311"]
+extend-exclude = "^/docs/"
+
+[tool.isort]
+profile = "black"
+extend_skip = ["docs"]
+
+[tool.mypy]
+python_version = "3.11"
+packages = ["pyrlang"]
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+
 [tool.bumpver.file_patterns]
 "pyproject.toml" = [
     'current_version = "{version}"',

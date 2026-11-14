@@ -14,7 +14,7 @@
 import asyncio
 import logging
 import sys
-from typing import Dict, Set
+from typing import Any, Dict, Optional, Set, Union
 
 from term import Atom, Pid, Reference
 
@@ -27,6 +27,9 @@ from pyrlang.process import Process
 from pyrlang.rex import Rex
 
 LOG = logging.getLogger(__name__)
+
+# A pid, a registered name, or a (node name, pid or name) pair.
+_Receiver = Union[Pid, Atom, tuple[Any, Any]]
 
 
 class Node:
@@ -62,19 +65,19 @@ class Node:
         :param hidden: bool - set to True if you want node to be hidden
             (i.e. not visible in remote ``nodes().``)
         """
-        self.node_name_ = node_name  # type: str
+        self.node_name_: str = node_name
         """ Node name as seen on the network. Use full node names here:
             ``name@hostname`` """
 
         self.node_db.register(self)
 
-        self.inbox_ = asyncio.Queue()  # type: asyncio.Queue
+        self.inbox_: asyncio.Queue[Any] = asyncio.Queue()
         """ Contains Pyrlang's own messages to the local node. """
 
         self.pid_counter_ = 0
         """ An internal counter used to generate unique process ids """
 
-        self.processes_ = {}  # type: Dict[Pid, Process]
+        self.processes_: Dict[Pid, Process] = {}
         """ Process dictionary which stores all the existing ``Process`` objects
             adressable by a pid.
     
@@ -85,7 +88,7 @@ class Node:
                 process.
         """
 
-        self.reg_names_ = {}  # type: Dict[Atom, Pid]
+        self.reg_names_: Dict[Atom, Pid] = {}
         """ Registered objects dictionary, which maps atoms to pids
         """
 
@@ -99,9 +102,9 @@ class Node:
         if not hidden:
             self.node_opts_.set_node_published()
 
-        self._signal_wakeups = set()  # type: Set[Pid]
+        self._signal_wakeups: Set[Pid] = set()
 
-        self.dist_nodes_ = {}  # type: Dict[str, BaseDistProtocol]
+        self.dist_nodes_: Dict[str, BaseDistProtocol] = {}
         self.dist_ = ErlangDistribution(node_name=node_name)
 
         # Spawn and register (automatically) the process 'rex' for remote
@@ -117,7 +120,7 @@ class Node:
         # future object we're awaiting when running the loop for the node
         self.__completed_future = self._event_loop.create_future()
 
-    async def _async_loop(self):
+    async def _async_loop(self) -> None:
         # This is important before we can begin spawning processes
         # to get the correct node creation
         await self.dist_.start_distribution()
@@ -127,7 +130,7 @@ class Node:
 
         # LOG.info("Node async_loop ended")
 
-    async def handle_signals(self):
+    async def handle_signals(self) -> None:
         while self._signal_wakeups:
             s_pid = self._signal_wakeups.pop()
             if s_pid not in self.processes_:
@@ -135,15 +138,15 @@ class Node:
                 continue
             await self.processes_[s_pid].handle_signals()
 
-    def signal_wake_up(self, pid):
+    def signal_wake_up(self, pid: Pid) -> None:
         self._signal_wakeups.add(pid)
         self._event_loop.create_task(self.handle_signals())
 
-    def on_exit_process(self, exiting_pid, reason):
+    def on_exit_process(self, exiting_pid: Pid, reason: Any) -> None:
         LOG.info("Process %s exited with %s", exiting_pid, reason)
         del self.processes_[exiting_pid]
 
-    def register_new_process(self, proc=None) -> Pid:
+    def register_new_process(self, proc: Optional[Process] = None) -> Pid:
         """Generate a new pid and add the process to the process dictionary.
 
         :type proc: Process or None
@@ -164,7 +167,7 @@ class Node:
             self.processes_[pid1] = proc
         return pid1
 
-    def register_name(self, proc, name) -> None:
+    def register_name(self, proc: Process, name: Atom) -> None:
         """Add a name into registrations table (automatically removed when the
         referenced process is removed)
 
@@ -175,7 +178,7 @@ class Node:
         """
         self.reg_names_[name] = proc.pid_
 
-    def where_is_process(self, ident):
+    def where_is_process(self, ident: Union[Atom, Pid]) -> Optional[Process]:
         """Look up a registered name or pid.
 
         :rtype: pyrlang.process.Process or None
@@ -188,7 +191,7 @@ class Node:
 
         return None
 
-    def where_is(self, ident):
+    def where_is(self, ident: Union[Atom, Pid]) -> Pid:
         """Look up a registered name or pid.
 
         :param ident: an Atom or a Pid to convert to a Pid
@@ -203,12 +206,16 @@ class Node:
 
         raise BadArgError("where_is argument must be a pid or an atom (%s)" % ident)
 
-    def send_nowait(self, sender, receiver, message) -> None:
+    def send_nowait(
+        self, sender: Optional[Pid], receiver: _Receiver, message: Any
+    ) -> None:
         """Create task that sends the message"""
         send_task = self.send(sender, receiver, message)
         self._event_loop.create_task(send_task)
 
-    async def send(self, sender, receiver, message) -> None:
+    async def send(
+        self, sender: Optional[Pid], receiver: _Receiver, message: Any
+    ) -> None:
         """Deliver a message to a pid or to a registered name. The pid may be
         located on another Erlang node. Returns None as a result but you should await on it.
         If you need to call this from sync code, use send_nowait
@@ -255,7 +262,7 @@ class Node:
 
         raise NodeException("Don't know how to send to %s" % receiver)
 
-    def register_dist_node(self, addr, proto):
+    def register_dist_node(self, addr: str, proto: BaseDistProtocol) -> None:
         """
         add the protocol to dist nodes so that we can use it
         :param addr:
@@ -264,7 +271,7 @@ class Node:
         """
         self.dist_nodes_[addr] = proto
 
-    def unregister_dist_node(self, addr):
+    def unregister_dist_node(self, addr: str) -> None:
         """
         remove dist node (disconnected most likley)
         :param addr:
@@ -275,7 +282,7 @@ class Node:
 
         self.dist_nodes_.pop(addr)
 
-    def _send_local_registered(self, receiver, message) -> None:
+    def _send_local_registered(self, receiver: Atom, message: Any) -> None:
         """Try find a named process by atom key, drop a message into its inbox_
 
         :param receiver: A name, atom, of the receiver process
@@ -291,7 +298,7 @@ class Node:
         else:
             LOG.warning(f"Send to unknown {receiver} ignored")
 
-    def _send_local(self, receiver, message) -> None:
+    def _send_local(self, receiver: Pid, message: Any) -> None:
         """Try find a process by pid and drop a message into its ``inbox_``.
 
         :param receiver:  Pid who will receive the message
@@ -307,18 +314,20 @@ class Node:
         else:
             LOG.warning("Node._send_local: receiver {receiver} does not exist")
 
-    async def _send_remote(self, sender, dst_node: str, receiver, message) -> None:
+    async def _send_remote(
+        self, sender: Optional[Pid], dst_node: str, receiver: Any, message: Any
+    ) -> None:
         LOG.debug("send_remote to {receiver} <- {message}")
         m = ("send", sender, receiver, message)
         return await self.dist_command(receiver_node=dst_node, message=m)
 
-    def get_cookie(self):
+    def get_cookie(self) -> str:
         """Get string cookie value for this node.
         TODO: Cookie per connection?
         """
         return self.node_opts_.cookie_
 
-    async def dist_command(self, receiver_node: str, message: tuple) -> None:
+    async def dist_command(self, receiver_node: str, message: tuple[Any, ...]) -> None:
         """Locate the connection to the given node (a string).
         Place a tuple crafted by the caller into message box for Erlang
         dist_proto socket. It will pick up and handle the message whenever
@@ -357,7 +366,7 @@ class Node:
         else:
             conn.inbox_.put_nowait(message)
 
-    def link_nowait(self, pid1, pid2, local_only=False):
+    def link_nowait(self, pid1: Pid, pid2: Pid, local_only: bool = False) -> None:
         """unsafe casting of link
 
         you can't assume it has got effect when this function returns
@@ -367,7 +376,7 @@ class Node:
         link_task = self.link(pid1, pid2, local_only)
         self._event_loop.create_task(link_task)
 
-    async def link(self, pid1, pid2, local_only=False):
+    async def link(self, pid1: Pid, pid2: Pid, local_only: bool = False) -> None:
         """Check each of processes pid1 and pid2 if they are local, mutually
         link them. Assume remote process handles its own linking.
 
@@ -400,7 +409,7 @@ class Node:
             link_m = ("link", pid1, pid2)
             await self.dist_command(receiver_node=pid2.node_name_, message=link_m)
 
-    async def unlink(self, pid1, pid2, local_only=False):
+    async def unlink(self, pid1: Pid, pid2: Pid, local_only: bool = False) -> None:
         """Mutually unlink two processes.
 
         :param pid1: First pid
@@ -422,7 +431,12 @@ class Node:
             link_m = ("unlink", pid1, pid2)  # (unlink, localpid, remotepid)
             await self.dist_command(receiver_node=pid2.node_name_, message=link_m)
 
-    def monitor_process(self, origin_pid: Pid, target, ref=None):
+    def monitor_process(
+        self,
+        origin_pid: Pid,
+        target: Union[Atom, Pid],
+        ref: Optional[Reference] = None,
+    ) -> Reference:
         """Locate the process referenced by the target and place the origin
         pid into its ``monitors_`` collection. When something happens to the
         ``target``, a special message will be sent to the ``origin``.
@@ -457,7 +471,9 @@ class Node:
         # Target is remote and a dist_proto message has to be sent
         return self._monitor_remote_process(origin_pid, target_pid, m_ref)
 
-    def _monitor_remote_process(self, origin_pid: Pid, target_pid: Pid, ref: Reference):
+    def _monitor_remote_process(
+        self, origin_pid: Pid, target_pid: Pid, ref: Reference
+    ) -> Reference:
         monitor_msg = ("monitor_p", origin_pid, target_pid, ref)
         dc_task = self.dist_command(
             receiver_node=target_pid.node_name_, message=monitor_msg
@@ -468,10 +484,12 @@ class Node:
         # handled by the remote
         assert origin_pid.is_local_to(self)
         origin_p = self.where_is_process(origin_pid)
-        origin_p.add_monitor(pid=target_pid, ref=ref)
+        origin_p.add_monitor(pid=target_pid, ref=ref)  # type: ignore[union-attr]  # pre-existing: None if origin is not registered
         return ref
 
-    def _monitor_local_process(self, origin_pid: Pid, target_pid: Pid, ref: Reference):
+    def _monitor_local_process(
+        self, origin_pid: Pid, target_pid: Pid, ref: Reference
+    ) -> Reference:
         """Monitor a local target."""
         target_proc = self.processes_.get(target_pid, None)
 
@@ -486,10 +504,12 @@ class Node:
         # Remotely set monitors have remote origin
         if origin_pid.is_local_to(self):
             origin_p = self.where_is_process(origin_pid)
-            origin_p.add_monitor(pid=target_proc.pid_, ref=ref)
+            origin_p.add_monitor(pid=target_proc.pid_, ref=ref)  # type: ignore[union-attr]  # pre-existing: None if origin is not registered
         return ref
 
-    async def demonitor_process(self, origin_pid, target, ref):
+    async def demonitor_process(
+        self, origin_pid: Pid, target: Union[Atom, Pid], ref: Reference
+    ) -> None:
         """Locate the process ``target`` and remove the ``origin`` from its
         ``monitors_`` collection. This does not trigger any notifications
         or signals to the ``origin``.
@@ -514,22 +534,24 @@ class Node:
             # Target process is local for this node
             return self._demonitor_local_process(origin_pid, target_pid, ref=ref)
         # Target process is remote, and we need to send monitor message
-        return self._demonitor_remote_process(origin_pid, target_pid, ref=ref)
+        # Pre-existing bug: the coroutine is returned, not awaited, so the remote
+        # demonitor never runs.
+        return self._demonitor_remote_process(origin_pid, target_pid, ref=ref)  # type: ignore[return-value]
 
     async def _demonitor_remote_process(
         self, origin_pid: Pid, target_pid: Pid, ref: Reference
-    ):
+    ) -> None:
         monitor_msg = ("demonitor_p", origin_pid, target_pid, ref)
         await self.dist_command(
             receiver_node=target_pid.node_name_, message=monitor_msg
         )
 
         origin_p = self.where_is_process(origin_pid)
-        origin_p.remove_monitored_by(pid=target_pid, ref=ref)
+        origin_p.remove_monitored_by(pid=target_pid, ref=ref)  # type: ignore[union-attr]  # pre-existing: None if origin is not registered
 
     def _demonitor_local_process(
         self, origin_pid: Pid, target_pid: Pid, ref: Reference
-    ):
+    ) -> None:
         target_proc = self.processes_.get(target_pid, None)
         if target_proc is not None:
             target_proc.remove_monitored_by(ref=ref, pid=origin_pid)
@@ -542,9 +564,9 @@ class Node:
         # Remotely set monitors have remote origin
         if origin_pid.is_local_to(self):
             origin_p = self.where_is_process(origin_pid)
-            origin_p.remove_monitor(ref=ref, pid=target_pid)
+            origin_p.remove_monitor(ref=ref, pid=target_pid)  # type: ignore[union-attr]  # pre-existing: None if origin is not registered
 
-    def destroy(self):
+    def destroy(self) -> None:
         """Closes incoming and outgoing connections and destroys the local
         node. This is Python, so some refs from running async handlers
         may remain.
@@ -568,7 +590,7 @@ class Node:
         self.__completed_future.set_result(True)
         del self
 
-    def exit_process(self, sender, receiver, reason):
+    def exit_process(self, sender: Optional[Pid], receiver: Pid, reason: Any) -> None:
         """Delivers exit message to a local or remote process."""
 
         exit_task = self._send_exit_signal(
@@ -579,11 +601,15 @@ class Node:
         )
         self._event_loop.create_task(exit_task)
 
-    def send_link_exit_notification(self, sender, receiver, reason):
+    def send_link_exit_notification(
+        self, sender: Optional[Pid], receiver: Pid, reason: Any
+    ) -> None:
         link_exit_task = self._send_link_exit_notification(sender, receiver, reason)
         self._event_loop.create_task(link_exit_task)
 
-    async def _send_link_exit_notification(self, sender, receiver, reason):
+    async def _send_link_exit_notification(
+        self, sender: Optional[Pid], receiver: Pid, reason: Any
+    ) -> None:
         """Delivers exit message due to a linked process dead to a local
         or remote process."""
         await self._send_exit_signal(
@@ -594,8 +620,12 @@ class Node:
         )
 
     async def _send_exit_signal(
-        self, sender, receiver, reason, dist_protocol_message: str = "exit"
-    ):
+        self,
+        sender: Optional[Pid],
+        receiver: Pid,
+        reason: Any,
+        dist_protocol_message: str = "exit",
+    ) -> None:
         """Deliver local or remote exit signal to a process.
 
         :param dist_protocol_message: Defines message which is sent to the
@@ -613,8 +643,8 @@ class Node:
             distm = (dist_protocol_message, sender, receiver, reason)
             await self.dist_command(receiver_node=receiver.node_name_, message=distm)
 
-    def get_loop(self):
+    def get_loop(self) -> asyncio.AbstractEventLoop:
         return self._event_loop
 
-    def run(self):
+    def run(self) -> None:
         self._event_loop.run_until_complete(self.__completed_future)

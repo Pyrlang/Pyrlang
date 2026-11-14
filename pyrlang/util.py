@@ -17,7 +17,7 @@ from typing import Union
 from term import Atom
 
 
-def start_pyrlang():
+def start_pyrlang() -> None:
     """
     This is invoked on ``import Pyrlang``. Function checks OS environment
     variables documented at :doc:`../configuration`.
@@ -39,7 +39,7 @@ def start_pyrlang():
         logging.basicConfig(format=log_fmt)
 
 
-def as_str(x: Union[bytes, str, Atom]):
+def as_str(x: Union[bytes, str, Atom]) -> str:
     """Given byte string, or string, or :py:class:`~Pyrlang.Term.atom.Atom`
     extracts a string from it. Bytes are interpreted as ASCII/Latin-1.
 

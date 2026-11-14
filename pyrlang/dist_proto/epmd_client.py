@@ -22,12 +22,15 @@ import logging
 import socket
 import struct
 import sys
-from typing import Optional, Tuple
+from typing import TYPE_CHECKING, Optional, Tuple
 
 from term import util
 
 from pyrlang.dist_proto import version
 from pyrlang.errors import EPMDClientError, EPMDConnectionError
+
+if TYPE_CHECKING:
+    from pyrlang.dist_proto.distribution import ErlangDistribution
 
 LOG = logging.getLogger(__name__)
 
@@ -58,16 +61,17 @@ class EPMDClient(asyncio.Protocol):
         self.port_ = EPMD_DEFAULT_PORT
         """ We expect local EPMD to be available on the default port. """
 
-        self.reader_ = None  # type: Optional[asyncio.StreamReader]
-        self.writer_ = None  # type: Optional[asyncio.StreamWriter]
+        self.reader_: Optional[asyncio.StreamReader] = None
+        self.writer_: Optional[asyncio.StreamWriter] = None
         self.n_connection_attempts_ = 5
 
-    def close(self):
+    def close(self) -> None:
         """Closing EPMD connection removes the node from available EPMD nodes
         list.
         """
         LOG.info("Closing EPMD socket")
-        self.writer_.close()
+        # Pre-existing: raises AttributeError if connect() never succeeded.
+        self.writer_.close()  # type: ignore[union-attr]
 
     async def connect(self) -> bool:
         """Establish a long running connection to EPMD, will not return until
@@ -97,7 +101,7 @@ class EPMDClient(asyncio.Protocol):
         LOG.error("Could not connect to EPMD in %d tries" % self.n_connection_attempts_)
         return False
 
-    async def alive2(self, dist) -> bool:
+    async def alive2(self, dist: "ErlangDistribution") -> bool:
         """Send initial hello (ALIVE2) to EPMD
 
         :type dist: pyrlang.dist.distribution.ErlangDistribution
@@ -160,8 +164,12 @@ class EPMDClient(asyncio.Protocol):
 
     @staticmethod
     def _make_req_alive2(
-        nodetype: int, name0: str, in_port: int, dist_vsn: tuple, extra0: str
-    ):
+        nodetype: int,
+        name0: str,
+        in_port: int,
+        dist_vsn: tuple[int, int],
+        extra0: str,
+    ) -> bytes:
         extra = bytes(extra0, "latin1")
         name = bytes(name0.split("@")[0], "utf8")
 
@@ -181,13 +189,18 @@ class EPMDClient(asyncio.Protocol):
         return msg1 + msg2 + msg3
 
     async def _req_alive2(
-        self, nodetype: int, node_name: str, in_port: int, dist_vsn: tuple, extra: str
-    ):
+        self,
+        nodetype: int,
+        node_name: str,
+        in_port: int,
+        dist_vsn: tuple[int, int],
+        extra: str,
+    ) -> None:
         msg = self._make_req_alive2(nodetype, node_name, in_port, dist_vsn, extra)
         LOG.debug("sending ALIVE2 req n=%s (%s) vsn=%s", node_name, nodetype, dist_vsn)
         await self._req(msg)
 
-    async def _req(self, req: bytes):
+    async def _req(self, req: bytes) -> None:
         """Generic helper function to send a preformatted request to EPMD"""
         header = struct.pack(">H", len(req))
 

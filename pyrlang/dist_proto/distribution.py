@@ -17,7 +17,7 @@
 import asyncio
 import logging
 import sys
-from typing import Optional
+from typing import Optional, cast
 
 import pyrlang
 from pyrlang.dist_proto import DistClientProtocol
@@ -43,12 +43,12 @@ class ErlangDistribution:
             newly connected nodes. 
         """
 
-        self.in_port_ = None  # type: Optional[int]
-        self.in_srv_ = None  # type: Optional[asyncio.AbstractServer]
+        self.in_port_: Optional[int] = None
+        self.in_srv_: Optional[asyncio.AbstractServer] = None
         self.epmd_ = EPMDClient()
         self.n_connect_tries_ = 5
 
-    async def start_server(self):
+    async def start_server(self) -> None:
         """Start listening for incoming connections."""
         # Create handler using make_handler_in helper
         # proto_kwargs = {"node_name": node_name}
@@ -77,15 +77,17 @@ class ErlangDistribution:
         e.create_task(self.run_dist_server())
         return res
 
-    async def run_dist_server(self):
+    async def run_dist_server(self) -> None:
         if sys.version_info.minor < 7:
             # pre 3.7 the server starts accepting calls directly
             # so this step can be ignored.
             # TODO: investigate if this could cause errors, since we're
             #  accepting connections before registering with epmd
             return
-        async with self.in_srv_:
-            await self.in_srv_.serve_forever()
+        # start_distribution calls start_server first, which sets in_srv_.
+        srv = cast(asyncio.AbstractServer, self.in_srv_)
+        async with srv:
+            await srv.serve_forever()
 
     def disconnect_epmd(self) -> None:
         """Finish EPMD connection, this will remove the node from the list of
@@ -95,7 +97,7 @@ class ErlangDistribution:
             self.in_srv_.close()
         self.epmd_.close()
 
-    def destroy(self):
+    def destroy(self) -> None:
         LOG.info("Stopping dist service")
         self.disconnect_epmd()
         del self.epmd_

@@ -22,15 +22,22 @@ the classes `CallDecorator`, `CastDecorator`, `InfoDecorator` instead
 
 import asyncio
 import logging
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Callable, Coroutine, Optional
 
 from pyrlang.pattern_match import Pattern
+
+if TYPE_CHECKING:
+    from pyrlang.gen.gen_server import GenServer
+
+# Handlers take decoded Erlang terms and return arbitrary values.
+_Handler = Callable[..., Any]
+_RunFun = Callable[[Any], tuple[Callable[..., Any], Any]]
 
 LOG = logging.getLogger(__name__)
 
 
-def async_wrapper_factory(fun):
-    async def async_wrapper(*args, **kwargs):
+def async_wrapper_factory(fun: _Handler) -> Callable[..., Coroutine[Any, Any, Any]]:
+    async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
         return fun(*args, **kwargs)
 
     return async_wrapper
@@ -41,9 +48,13 @@ class HandleDecorator(object):
     Base class for handler Decorators, don't use directly
     """
 
-    handler_type = None  # type: Optional[str]
+    handler_type: Optional[str] = None
 
-    def __init__(self, order, pattern=None):
+    # order is an int, or the pattern itself in the deprecated one-argument
+    # form, hence Any.
+    def __init__(
+        self, order: Any, pattern: Optional[Callable[[Any], Any]] = None
+    ) -> None:
         if not pattern:
             import warnings
 
@@ -56,21 +67,23 @@ class HandleDecorator(object):
         self.order = order
         self.pattern = pattern
 
-    def __call__(self, fun):
+    def __call__(self, fun: _Handler) -> _Handler:
         if not asyncio.iscoroutinefunction(fun):
             LOG.debug(
                 "function %s is a handle_%s and is not async", fun, self.handler_type
             )
             fun = async_wrapper_factory(fun)
 
-        fun._gen_handler = self.handler_type
+        # Marker attributes read by GenServerMeta; plain functions do not
+        # declare them, hence setattr.
+        setattr(fun, "_gen_handler", self.handler_type)
         run_fun = self._pattern_run_fun_factory(fun)
-        fun._gen_pattern = Pattern(self.pattern, run_fun)
-        fun._gen_order = self.order
+        setattr(fun, "_gen_pattern", Pattern(self.pattern, run_fun))
+        setattr(fun, "_gen_order", self.order)
         return fun
 
     @staticmethod
-    def _pattern_run_fun_factory(fun):
+    def _pattern_run_fun_factory(fun: _Handler) -> _RunFun:
         """
         Factory function for generating the run function of a pattern.
 
@@ -79,7 +92,7 @@ class HandleDecorator(object):
         :return: function that take msg in and return (fun, msg)
         """
 
-        def _simple_pattern_run_fun(msg):
+        def _simple_pattern_run_fun(msg: Any) -> tuple[_Handler, Any]:
             return fun, msg
 
         return _simple_pattern_run_fun
@@ -91,12 +104,12 @@ class CallDecorator(HandleDecorator):
     handle_call matching
     """
 
-    handler_type = "call"  # type: Optional[str]
+    handler_type: Optional[str] = "call"
 
     @staticmethod
-    def _pattern_run_fun_factory(fun):
+    def _pattern_run_fun_factory(fun: _Handler) -> _RunFun:
 
-        async def _handle_reply_wrapper(gs_instance, msg):
+        async def _handle_reply_wrapper(gs_instance: "GenServer", msg: Any) -> None:
             """
             wrapper function to strip a Atom('$gen_call') message to
             the actual message, then send a reply
@@ -112,7 +125,7 @@ class CallDecorator(HandleDecorator):
         return lambda msg: (_handle_reply_wrapper, msg)
 
 
-def call(*args, **kwargs):
+def call(*args: Any, **kwargs: Any) -> "CallDecorator":
     """wrapper function around the `CallDecorator` class"""
     return CallDecorator(*args, **kwargs)
 
@@ -126,7 +139,7 @@ class CastDecorator(HandleDecorator):
     handler_type = "cast"
 
     @staticmethod
-    def _pattern_run_fun_factory(fun):
+    def _pattern_run_fun_factory(fun: _Handler) -> _RunFun:
         """
         Factory function for generating the run function of a pattern.
 
@@ -135,7 +148,7 @@ class CastDecorator(HandleDecorator):
         :return: function that take msg in and return (fun, msg)
         """
 
-        def _simple_pattern_run_fun(msg):
+        def _simple_pattern_run_fun(msg: Any) -> tuple[_Handler, Any]:
             """
             we strip the Atom('gen_cast') from the message
             :param msg:
@@ -146,7 +159,7 @@ class CastDecorator(HandleDecorator):
         return _simple_pattern_run_fun
 
 
-def cast(*args, **kwargs):
+def cast(*args: Any, **kwargs: Any) -> "CastDecorator":
     """wrapper function around the `CastDecorator` class"""
     return CastDecorator(*args, **kwargs)
 
@@ -160,6 +173,6 @@ class InfoDecorator(HandleDecorator):
     handler_type = "info"
 
 
-def info(*args, **kwargs):
+def info(*args: Any, **kwargs: Any) -> "InfoDecorator":
     """wrapper function around the `InfoDecorator` class"""
     return InfoDecorator(*args, **kwargs)

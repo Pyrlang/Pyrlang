@@ -12,29 +12,35 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
-from typing import Any, Awaitable, Callable, Literal, Optional, Union
+from typing import Any, Awaitable, Callable, Literal, Optional, Sequence, Union
 
 from term.basetypes import Term
 
 LOG = logging.getLogger(__name__)
 
+MatchFnType = Callable[[Term], bool]
+MatchHandlerFnType = Callable[[Term], Awaitable[Any]]
 
-def _make_pattern(p):
+# What Pattern accepts in practice: messages are decoded Erlang terms, matchers
+# are judged by truthiness, and on_match_success awaits whatever the handler
+# returns. Hence Any.
+_AnyFn = Callable[[Any], Any]
+# (match_fun, match_success_fun) as accepted by Match(patterns=...)
+_PatternSpec = tuple[Optional[_AnyFn], Optional[_AnyFn]]
+
+
+def _make_pattern(p: Union["Pattern", _PatternSpec]) -> "Pattern":
     if isinstance(p, Pattern):
         return p
     return Pattern(*p)
 
 
-def always_match(_):
+def always_match(_: Term) -> bool:
     return True
 
 
-def handle_do_nothing(data):
+def handle_do_nothing(data: Term) -> Term:
     return data
-
-
-MatchFnType = Callable[[Term], bool]
-MatchHandlerFnType = Callable[[Term], Awaitable[Any]]
 
 
 class Pattern(object):
@@ -46,9 +52,9 @@ class Pattern(object):
 
     def __init__(
         self,
-        match_fun: Optional[MatchFnType] = None,
-        match_success_fun: Optional[MatchHandlerFnType] = None,
-    ):
+        match_fun: Optional[_AnyFn] = None,
+        match_success_fun: Optional[_AnyFn] = None,
+    ) -> None:
         if not match_fun:
             match_fun = always_match
         elif not callable(match_fun):
@@ -59,14 +65,14 @@ class Pattern(object):
         elif not callable(match_success_fun):
             raise AttributeError(f"run fun {match_success_fun} not callable")
 
-        self._match_fun = match_fun  # type: MatchFnType
-        self._match_success_fun = match_success_fun  # type: MatchHandlerFnType
+        self._match_fun: _AnyFn = match_fun
+        self._match_success_fun: _AnyFn = match_success_fun
 
-    def is_match(self, data: Term) -> bool:
+    def is_match(self, data: Any) -> bool:
         """This checks whether 'data' matches something we expect."""
         return self._match_fun(data)
 
-    async def on_match_success(self, data: Term) -> Any:
+    async def on_match_success(self, data: Any) -> Any:
         """This should be called on the successful match."""
         x = self._match_success_fun(data)
         LOG.debug(f"----3 match handler returned {x}")
@@ -79,17 +85,19 @@ class Match(object):
     and, in our case more importantly, in receive
     """
 
-    def __init__(self, patterns=None):
+    def __init__(
+        self, patterns: Optional[Sequence[Union[Pattern, _PatternSpec]]] = None
+    ) -> None:
         if not patterns:
             # make catch all that returns raw data
             patterns = [(None, None)]
-        self._patterns = [_make_pattern(p) for p in patterns]  # type: [Pattern]
+        self._patterns: list[Pattern] = [_make_pattern(p) for p in patterns]
 
-    def __call__(self, data) -> Union[Pattern, Literal[False]]:
+    def __call__(self, data: Any) -> Union[Pattern, Literal[False]]:
         for p in self._patterns:
             if p.is_match(data):
                 return p
         return False
 
-    def is_match(self, data: Term) -> bool:
+    def is_match(self, data: Any) -> Union[Pattern, Literal[False]]:
         return self(data)
