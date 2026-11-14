@@ -29,12 +29,14 @@ import time
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 import pytest_asyncio
 
 from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.node import Node
+from pyrlang.process import Process
 
 # The workspace root holds tools/otp-matrix.sh; this repository is one level down.
 MATRIX_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "otp-matrix.sh"
@@ -321,3 +323,25 @@ async def py_node(epmd_port: int) -> AsyncIterator[Node]:
         yield node
     finally:
         node.destroy()
+
+
+def xfail_from_otp_26(otp: Otp, request: pytest.FixtureRequest) -> None:
+    """OTP 26 and newer refuse Pyrlang's handshake until PYRL-08."""
+    if otp.major >= 26:
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=True,
+                reason="PYRL-08: OTP %d needs DFLAG_V4_NC and DFLAG_UNLINK_ID"
+                % otp.major,
+            )
+        )
+
+
+# A Pyrlang process whose messages a test can await.
+class Mailbox(Process):
+    def __init__(self) -> None:
+        super().__init__(passive=True)
+        self.messages_: asyncio.Queue[Any] = asyncio.Queue()
+
+    def handle_one_inbox_message(self, msg: Any) -> None:
+        self.messages_.put_nowait(msg)

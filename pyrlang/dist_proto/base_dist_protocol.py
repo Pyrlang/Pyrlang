@@ -34,9 +34,17 @@ if TYPE_CHECKING:
 LOG = logging.getLogger(__name__)
 LOG.setLevel(logging.INFO)
 
+
 # Distribution protocol delivers pairs of (control_term, message).
 # http://erlang.org/doc/apps/erts/erl_dist_protocol.html
 # First element of control term in a 'p' message defines what it is
+def _decode_options() -> dict[str, Any]:
+    """Options for decoding terms from the peer: bitstrings as ``BitString``,
+    so that a bitstring sent back to Erlang stays a bitstring. A new dict per
+    call, because ``codec.binary_to_term`` may add keys to it."""
+    return {"bitstring": "BitString"}
+
+
 CONTROL_TERM_LINK = 1
 CONTROL_TERM_SEND = 2
 CONTROL_TERM_EXIT = 3
@@ -410,11 +418,11 @@ class BaseDistProtocol(asyncio.Protocol):
 
         if msg_type == "p":
             LOG.debug(f"message data: {str(data)}")
-            control_term, tail = codec.binary_to_term(data[1:])
+            control_term, tail = codec.binary_to_term(data[1:], _decode_options())
 
             if tail != b"":
                 try:
-                    msg_term, tail = codec.binary_to_term(tail)
+                    msg_term, tail = codec.binary_to_term(tail, _decode_options())
                 except codec.PyCodecError:
                     # it's ok probably just another package waiting
                     msg_term = None

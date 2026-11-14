@@ -6,37 +6,14 @@ refuse Pyrlang during the handshake: since OTP 26 ``DFLAG_V4_NC`` and
 """
 
 import asyncio
-from typing import Any
 
 import pytest
-from conftest import TIMEOUT, ErlNode, Otp
+from conftest import TIMEOUT, ErlNode, Mailbox, Otp, xfail_from_otp_26
 from term import Atom
 
 from pyrlang.node import Node
-from pyrlang.process import Process
 
 pytestmark = pytest.mark.erlang
-
-
-def _xfail_from_otp_26(otp: Otp, request: pytest.FixtureRequest) -> None:
-    if otp.major >= 26:
-        request.applymarker(
-            pytest.mark.xfail(
-                strict=True,
-                reason="PYRL-08: OTP %d needs DFLAG_V4_NC and DFLAG_UNLINK_ID"
-                % otp.major,
-            )
-        )
-
-
-# A Pyrlang process whose messages a test can await.
-class _Mailbox(Process):
-    def __init__(self) -> None:
-        super().__init__(passive=True)
-        self.messages_: asyncio.Queue[Any] = asyncio.Queue()
-
-    def handle_one_inbox_message(self, msg: Any) -> None:
-        self.messages_.put_nowait(msg)
 
 
 @pytest.mark.asyncio
@@ -51,7 +28,7 @@ async def test_ping_from_erlang(
         'py1413129_1@127.0.0.1' aborted since it cannot handle
         ["V4_NC", "UNLINK_ID"].**
     """
-    _xfail_from_otp_26(otp, request)
+    xfail_from_otp_26(otp, request)
     # The Erlang side runs the ping in a blocking eval; keep the loop free.
     result = await asyncio.to_thread(
         erl_node.eval, "net_adm:ping('%s')." % py_node.node_name_
@@ -72,12 +49,12 @@ async def test_ping_from_python(
         'py1413602_1@127.0.0.1' rejected since it cannot handle
         ["V4_NC", "UNLINK_ID"].**
     """
-    _xfail_from_otp_26(otp, request)
+    xfail_from_otp_26(otp, request)
     erl_node.eval(
         "register(echo, spawn(fun Loop() -> "
         "receive {From, M} -> From ! {echo, M}, Loop() end end))."
     )
-    mailbox = _Mailbox()
+    mailbox = Mailbox()
     try:
         await asyncio.wait_for(
             py_node.send(

@@ -7,6 +7,9 @@ Unreleased
 *   Fixed: a receive pattern whose handler returns a plain value (every
     `GenServer` call, `net_kernel`'s `is_auth`) crashed the process, so
     `net_adm:ping` to Pyrlang never answered.
+*   Bitstrings from Erlang arrive as `term.BitString` (needs pyrlang-term
+    with the `bitstring` decode option), so a bitstring sent back stays a
+    bitstring instead of becoming a `{Bytes, Bits}` tuple.
 
 0.7 (2018-09-11)
 ----------------
