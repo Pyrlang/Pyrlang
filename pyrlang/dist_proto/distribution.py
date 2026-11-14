@@ -55,7 +55,7 @@ class ErlangDistribution:
 
         from pyrlang.dist_proto.server import DistServerProtocol
 
-        self.in_srv_ = await asyncio.get_event_loop().create_server(
+        self.in_srv_ = await asyncio.get_running_loop().create_server(
             host="0.0.0.0",
             port=0,
             protocol_factory=lambda: DistServerProtocol(self.node_name_),
@@ -115,7 +115,7 @@ class ErlangDistribution:
             return False
         else:
             host, port, dist_vsn = query_result
-            await asyncio.get_event_loop().create_connection(
+            await asyncio.get_running_loop().create_connection(
                 lambda: DistClientProtocol(node_name=local_node, dist_vsn=dist_vsn),
                 host=host,
                 port=port,

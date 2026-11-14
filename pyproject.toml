@@ -50,6 +50,13 @@ extend-exclude = "^/docs/"
 profile = "black"
 extend_skip = ["docs"]
 
+[tool.pytest.ini_options]
+testpaths = ["test"]
+markers = [
+    "erlang: needs real Erlang/OTP nodes (test/conftest.py; run in WSL for the release matrix)",
+]
+asyncio_default_fixture_loop_scope = "function"
+
 [tool.mypy]
 python_version = "3.11"
 packages = ["pyrlang"]

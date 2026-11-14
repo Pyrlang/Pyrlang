@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import inspect
 import logging
 from typing import Any, Awaitable, Callable, Literal, Optional, Sequence, Union
 
@@ -73,10 +74,16 @@ class Pattern(object):
         return self._match_fun(data)
 
     async def on_match_success(self, data: Any) -> Any:
-        """This should be called on the successful match."""
+        """This should be called on the successful match. The handler may
+        return a value or an awaitable; an awaitable is awaited."""
         x = self._match_success_fun(data)
-        LOG.debug(f"----3 match handler returned {x}")
-        return await x
+        LOG.debug("----3 match handler returned %s", x)
+        # Handlers in use return plain values (handle_do_nothing, the
+        # gen_server call/info wrappers); awaiting a tuple raised TypeError
+        # and killed the receiving process (net_kernel on every ping).
+        if inspect.isawaitable(x):
+            return await x
+        return x
 
 
 class Match(object):

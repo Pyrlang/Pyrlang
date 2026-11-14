@@ -306,7 +306,7 @@ class BaseDistProtocol(asyncio.Protocol):
             self._send_packet4(b"")
 
     def _schedule_periodic_ping_remote(self) -> None:
-        asyncio.get_event_loop().call_later(15.0, self._periodic_ping_remote)
+        asyncio.get_running_loop().call_later(15.0, self._periodic_ping_remote)
 
     def _periodic_alive_check(self) -> None:
         if not self.transport_ or self.transport_.is_closing():
@@ -320,7 +320,7 @@ class BaseDistProtocol(asyncio.Protocol):
             self.destroy()
 
     def _schedule_periodic_alive_check(self) -> None:
-        asyncio.get_event_loop().call_later(20, self._periodic_alive_check)
+        asyncio.get_running_loop().call_later(20, self._periodic_alive_check)
 
     def _handle_one_inbox_message(self, m: tuple[Any, ...]) -> None:
         # Send a ('send', Dst, Msg) to deliver a message to the other side
@@ -421,7 +421,7 @@ class BaseDistProtocol(asyncio.Protocol):
             else:
                 msg_term = None
 
-            asyncio.get_event_loop().create_task(
+            asyncio.get_running_loop().create_task(
                 self.on_passthrough_message(control_term, msg_term)
             )
             return tail

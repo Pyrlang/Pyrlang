@@ -115,7 +115,9 @@ class Node:
         # handles special ping messages
         self.net_kernel_ = NetKernel()
 
-        self._event_loop = asyncio.get_event_loop()
+        # A Node lives in a running loop: get_event_loop() raises without one
+        # since Python 3.14, and the node's tasks must run in the caller's loop.
+        self._event_loop = asyncio.get_running_loop()
         self._event_loop.create_task(self._async_loop())
         # future object we're awaiting when running the loop for the node
         self.__completed_future = self._event_loop.create_future()

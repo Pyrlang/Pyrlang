@@ -112,7 +112,7 @@ class Process:
         LOG.debug(f"Spawned process {self.pid_}")
 
         if not self.passive_:
-            event_loop = asyncio.get_event_loop()
+            event_loop = asyncio.get_running_loop()
             event_loop.create_task(self.process_loop())
             event_loop.create_task(self.handle_signals())
 

@@ -19,6 +19,7 @@ nodes on the local machine and helps nodes finding each other.
 
 import asyncio
 import logging
+import os
 import socket
 import struct
 import sys
@@ -49,17 +50,32 @@ EPMD_DEFAULT_PORT = 4369
 EPMD_REMOTE_DEFAULT_TIMEOUT = 5.0
 
 
+def epmd_port() -> int:
+    """The EPMD port: ``ERL_EPMD_PORT`` if set (as for ``erl``), else 4369."""
+    value = os.environ.get("ERL_EPMD_PORT")
+    if not value:
+        return EPMD_DEFAULT_PORT
+    try:
+        port = int(value)
+    except ValueError:
+        raise EPMDClientError("ERL_EPMD_PORT is not a port number: %r" % value)
+    if not 0 < port < 65536:
+        raise EPMDClientError("ERL_EPMD_PORT is out of range: %d" % port)
+    return port
+
+
 class EPMDClient(asyncio.Protocol):
     """An EPMD client connection which registers ourselves in EPMD and can
     do other queries.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, port: Optional[int] = None) -> None:
+        """:param port: EPMD port; default from :py:func:`epmd_port`."""
         self.host_ = "127.0.0.1"
         """ The local EPMD is always located on the local host. """
 
-        self.port_ = EPMD_DEFAULT_PORT
-        """ We expect local EPMD to be available on the default port. """
+        self.port_ = epmd_port() if port is None else port
+        """ The local EPMD's port. """
 
         self.reader_: Optional[asyncio.StreamReader] = None
         self.writer_: Optional[asyncio.StreamWriter] = None
@@ -210,10 +226,13 @@ class EPMDClient(asyncio.Protocol):
         self.writer_.write(header + req)
 
     @staticmethod
-    async def query_node(node_name: str) -> Optional[tuple[str, int, int]]:
+    async def query_node(
+        node_name: str, port: Optional[int] = None
+    ) -> Optional[tuple[str, int, int]]:
         """Query EPMD about the port to the given node.
 
         :param node_name: String with node "name@ip" or "name@hostname"
+        :param port: EPMD port on that host; default from :py:func:`epmd_port`
         :return: Host, port (where the node is) and distribution version, or None if not found
         :rtype: Optional[Tuple[str, int]]
         :throws EPMDClientError: if something is wrong with input
@@ -229,7 +248,9 @@ class EPMDClient(asyncio.Protocol):
         # not sure if latin-1 here
         port_please2 = bytes([REQ_PORT_PLEASE2]) + bytes(r_name, "utf8")
 
-        resp = await EPMDClient._fire_forget_query(r_ip, port_please2)
+        resp = await EPMDClient._fire_forget_query(
+            r_ip, port_please2, epmd_port() if port is None else port
+        )
 
         # RESP_PORT2
         # Response Error structure
@@ -280,12 +301,12 @@ class EPMDClient(asyncio.Protocol):
         return r_ip, r_port, dist_vsn
 
     @staticmethod
-    async def _fire_forget_query(ip: str, query: bytes) -> bytes:
+    async def _fire_forget_query(ip: str, query: bytes, port: int) -> bytes:
         """Connect to node, fire the query, read and disconnect."""
         try:
             reader, writer = await asyncio.open_connection(
                 host=ip,
-                port=EPMD_DEFAULT_PORT,
+                port=port,
                 # timeout=EPMD_REMOTE_DEFAULT_TIMEOUT
             )
         except Exception as err:
@@ -309,4 +330,4 @@ class EPMDClient(asyncio.Protocol):
         return result
 
 
-__all__ = ["EPMDClient"]
+__all__ = ["EPMDClient", "epmd_port"]

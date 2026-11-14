@@ -1,3 +1,13 @@
+Unreleased
+----------
+*   `Node` must be created inside a running asyncio loop (it uses
+    `asyncio.get_running_loop()`; `get_event_loop()` raises on Python 3.14).
+*   The EPMD client honours `ERL_EPMD_PORT` like `erl`; `EPMDClient` and
+    `EPMDClient.query_node` take an optional `port`.
+*   Fixed: a receive pattern whose handler returns a plain value (every
+    `GenServer` call, `net_kernel`'s `is_auth`) crashed the process, so
+    `net_adm:ping` to Pyrlang never answered.
+
 0.7 (2018-09-11)
 ----------------
 *   Added Erlang examples 3 and 4, also makefile target for convenience: `make pynode`

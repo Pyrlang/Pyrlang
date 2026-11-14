@@ -1,0 +1,323 @@
+"""Fixtures for interop tests against real Erlang/OTP nodes (plan step PYRL-01).
+
+- ``otp``: one Erlang/OTP release, parametrized over the test matrix. In WSL
+  the matrix comes from ``tools/otp-matrix.sh`` in the workspace root, and a
+  release missing there fails the tests that need it (a green run means the
+  whole matrix ran). ``PYRLANG_OTP_BINS="25=/path/bin 26=/path/bin"``
+  overrides the matrix anywhere. Elsewhere the ``erl`` on ``PATH`` is the only
+  release, and without one the tests skip.
+- ``epmd_port``: OTP's ``epmd`` of that release on a free port, exported as
+  ``ERL_EPMD_PORT`` (which ``erl`` and Pyrlang's EPMD client read).
+- ``erl_node``: a distributed ``erl`` node that evaluates expressions sent
+  by the test (``ErlNode.eval``) and returns the printed result.
+- ``py_node``: a Pyrlang ``Node`` in the test's event loop, registered in
+  that EPMD.
+
+Every process a fixture starts is stopped by the same fixture.
+"""
+
+import asyncio
+import itertools
+import os
+import platform
+import queue
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+
+from pyrlang.dist_proto.epmd_client import EPMDClient
+from pyrlang.node import Node
+
+# The workspace root holds tools/otp-matrix.sh; this repository is one level down.
+MATRIX_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "otp-matrix.sh"
+EVALUATOR_SRC = Path(__file__).parent / "erl" / "py_eval.erl"
+
+# Cookie shared by every node of a test.
+COOKIE = "PYRLANG_TEST_COOKIE"
+
+# Seconds to wait for a node, EPMD or an evaluated expression.
+TIMEOUT = 20.0
+
+# Unique node names within this pytest process.
+_names = itertools.count()
+
+
+def unique_name(prefix: str) -> str:
+    """A node name no other test of this run uses: ``<prefix><pid>_<n>@127.0.0.1``."""
+    return "%s%d_%d@127.0.0.1" % (prefix, os.getpid(), next(_names))
+
+
+def _in_wsl() -> bool:
+    return "microsoft" in platform.release().lower() or "WSL_DISTRO_NAME" in os.environ
+
+
+IN_WSL = _in_wsl()
+
+
+# One Erlang/OTP release of the test matrix.
+@dataclass(frozen=True)
+class OtpRelease:
+    label: str  # the test id: major release ("27"), or "path"
+    bin_dir: Path | None  # holds erl, erlc, epmd; None if unusable
+    problem: str = ""  # why bin_dir is None
+
+
+def _from_env(value: str) -> list[OtpRelease]:
+    releases = []
+    for pair in value.replace(",", " ").split():
+        label, _, path = pair.partition("=")
+        releases.append(OtpRelease(label, Path(path)))
+    return releases
+
+
+def _from_matrix_script() -> list[OtpRelease]:
+    try:
+        proc = subprocess.run(
+            ["bash", "-lc", str(MATRIX_SCRIPT)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return [OtpRelease("matrix", None, "%s failed: %s" % (MATRIX_SCRIPT, e))]
+    releases = []
+    for line in proc.stdout.splitlines():
+        label, _, path = line.partition("\t")
+        releases.append(OtpRelease(label, Path(path)))
+    for line in proc.stderr.splitlines():
+        if "is not installed" in line:
+            # "otp-matrix: erlang 26.2.5.21 is not installed (...)"
+            version = line.split()[2]
+            releases.append(OtpRelease(version.split(".")[0], None, line))
+    if not releases:
+        releases.append(OtpRelease("matrix", None, "no output: " + proc.stderr))
+    return releases
+
+
+def _discover() -> list[OtpRelease]:
+    env = os.environ.get("PYRLANG_OTP_BINS")
+    if env:
+        return _from_env(env)
+    if IN_WSL:
+        if not MATRIX_SCRIPT.exists():
+            return [OtpRelease("matrix", None, "%s is missing" % MATRIX_SCRIPT)]
+        return _from_matrix_script()
+    erl = shutil.which("erl")
+    if erl is None:
+        return [OtpRelease("path", None, "erl (Erlang/OTP) is not on PATH")]
+    return [OtpRelease("path", Path(erl).parent)]
+
+
+RELEASES = _discover()
+
+
+# A usable release: where its tools are and which major release it is.
+@dataclass(frozen=True)
+class Otp:
+    label: str
+    bin_dir: Path
+    major: int  # erlang:system_info(otp_release)
+    beam_dir: Path  # where py_eval.beam was compiled for this release
+
+    def tool(self, name: str) -> str:
+        """Path of an OTP executable (erl, erlc, epmd) of this release.
+
+        A Windows install keeps ``epmd`` only in ``erts-<vsn>/bin``.
+        """
+        dirs = [self.bin_dir] + sorted(self.bin_dir.parent.glob("erts-*/bin"))
+        for d in dirs:
+            for candidate in (name, name + ".exe"):
+                path = d / candidate
+                if path.exists():
+                    return str(path)
+        raise FileNotFoundError("%s not in %s" % (name, self.bin_dir))
+
+
+@pytest.fixture(scope="session", params=RELEASES, ids=[r.label for r in RELEASES])
+def otp(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Otp:
+    """One Erlang/OTP release of the matrix (see the module docstring)."""
+    release: OtpRelease = request.param
+    if release.bin_dir is None:
+        if IN_WSL or os.environ.get("PYRLANG_OTP_BINS"):
+            pytest.fail(
+                "OTP release %s unusable: %s" % (release.label, release.problem)
+            )
+        pytest.skip(release.problem)
+    beam_dir = tmp_path_factory.mktemp("beam-%s" % release.label)
+    probe = Otp(release.label, release.bin_dir, 0, beam_dir)
+    out = subprocess.run(
+        [
+            probe.tool("erl"),
+            "-noshell",
+            "-eval",
+            'io:format("~s", [erlang:system_info(otp_release)]), halt().',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+        stdin=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        [probe.tool("erlc"), "-o", str(beam_dir), str(EVALUATOR_SRC)],
+        check=True,
+        timeout=TIMEOUT,
+    )
+    return Otp(release.label, release.bin_dir, int(out.stdout.strip()), beam_dir)
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port: int = s.getsockname()[1]
+        return port
+
+
+def _wait_for_port(port: int, proc: subprocess.Popen[bytes]) -> None:
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError("epmd exited with %s" % proc.returncode)
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return
+        except OSError:
+            time.sleep(0.05)
+    raise TimeoutError("epmd did not listen on port %d" % port)
+
+
+def _stop(proc: subprocess.Popen[bytes] | subprocess.Popen[str]) -> None:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+@pytest.fixture
+def epmd_port(otp: Otp, monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
+    """Port of a private OTP ``epmd``; ``ERL_EPMD_PORT`` is set to it."""
+    port = _free_port()
+    proc = subprocess.Popen(
+        [otp.tool("epmd"), "-port", str(port)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        _wait_for_port(port, proc)
+        monkeypatch.setenv("ERL_EPMD_PORT", str(port))
+        yield port
+    finally:
+        subprocess.run(
+            [otp.tool("epmd"), "-port", str(port), "-kill"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=TIMEOUT,
+        )
+        _stop(proc)
+
+
+# An expression evaluated by ErlNode raised; the text is the {Class, Reason}.
+class ErlEvalError(Exception):
+    pass
+
+
+# A distributed erl process running py_eval, driven over stdin/stdout.
+class ErlNode:
+    _MARK = "<<<py_eval>>> "
+
+    def __init__(self, otp: Otp, epmd_port: int) -> None:
+        self.name = unique_name("erl")
+        env = dict(os.environ, ERL_EPMD_PORT=str(epmd_port))
+        self.proc_ = subprocess.Popen(
+            [otp.tool("erl"), "-noshell", "-name", self.name, "-setcookie", COOKIE]
+            + ["-pa", str(otp.beam_dir), "-s", "py_eval", "main"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            env=env,
+        )
+        self.replies_: queue.Queue[str | None] = queue.Queue()
+        self.log_: list[str] = []  # stdout lines that are not replies
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        assert self.proc_.stdout is not None
+        for line in self.proc_.stdout:
+            if line.startswith(self._MARK):
+                self.replies_.put(line[len(self._MARK) :].rstrip("\n"))
+            else:
+                self.log_.append(line.rstrip("\n"))
+        self.replies_.put(None)
+
+    def eval(self, expr: str, timeout: float = TIMEOUT) -> str:
+        """Evaluate ``expr`` (one line, ending in ``.``); its result as ``~0tp``.
+
+        :raises ErlEvalError: the expression raised
+        """
+        assert self.proc_.stdin is not None
+        self.proc_.stdin.write(expr.replace("\n", " ") + "\n")
+        self.proc_.stdin.flush()
+        try:
+            reply = self.replies_.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError("erl did not answer %r; log: %s" % (expr, self.log()))
+        if reply is None:
+            raise RuntimeError("erl exited; log: %s" % self.log())
+        status, _, text = reply.partition(" ")
+        if status != "ok":
+            raise ErlEvalError(text)
+        return text
+
+    def log(self) -> str:
+        """What the node printed besides replies (logger reports)."""
+        return "\n".join(self.log_)
+
+    def stop(self) -> None:
+        if self.proc_.stdin is not None and not self.proc_.stdin.closed:
+            self.proc_.stdin.close()  # py_eval halts at end of input
+        try:
+            self.proc_.wait(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            _stop(self.proc_)
+
+
+@pytest.fixture
+def erl_node(otp: Otp, epmd_port: int) -> Iterator[ErlNode]:
+    """A distributed ``erl`` node of the current release, ready to evaluate."""
+    node = ErlNode(otp, epmd_port)
+    try:
+        assert node.eval("node().") == "'%s'" % node.name
+        yield node
+    finally:
+        node.stop()
+
+
+@pytest_asyncio.fixture
+async def py_node(epmd_port: int) -> AsyncIterator[Node]:
+    """A Pyrlang node in the test's loop, registered in the private EPMD."""
+    name = unique_name("py")
+    node = Node(node_name=name, cookie=COOKIE)
+    try:
+        deadline = time.monotonic() + TIMEOUT
+        while await EPMDClient.query_node(name, epmd_port) is None:
+            if time.monotonic() > deadline:
+                raise TimeoutError("%s did not register in EPMD" % name)
+            await asyncio.sleep(0.05)
+        yield node
+    finally:
+        node.destroy()
