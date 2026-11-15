@@ -49,11 +49,12 @@ gone.
 - **Simultaneous connect compares node names as Python strings,** OTP as
   atoms. Same order for ASCII names (all OTP can create); unverified
   beyond that.
-- **Only the mandatory flags and the two monitor flags are advertised.**
-  `DEFAULT_DFLAGS` has no `DFLAG_SPAWN`, `DFLAG_ALIAS`, `DFLAG_EXIT_PAYLOAD`,
-  `DFLAG_FRAGMENTS`, `DFLAG_DIST_HDR_ATOM_CACHE`, `DFLAG_SEND_SENDER`,
-  `DFLAG_ALTACT_SIG` or `DFLAG_NATIVE_RECORDS`; each comes with the plan
-  step that implements it (PYRL-11 to PYRL-17).
+- **Not every optional flag is advertised.**
+  Besides them `DEFAULT_DFLAGS` has `DFLAG_SEND_SENDER` and
+  `DFLAG_EXIT_PAYLOAD`, but no `DFLAG_SPAWN`, `DFLAG_ALIAS`,
+  `DFLAG_FRAGMENTS`, `DFLAG_DIST_HDR_ATOM_CACHE`, `DFLAG_ALTACT_SIG` or
+  `DFLAG_NATIVE_RECORDS`; each comes with the plan step that implements it
+  (PYRL-13 to PYRL-17).
 
 ## Connected nodes
 

@@ -107,8 +107,10 @@ async def test_exits_from_traced_process(
     erl_node: ErlNode, py_node: Node, caplog: pytest.LogCaptureFixture
 ) -> None:
     """exit/2 and a link exit from a traced process. OTP 25-29 send the link
-    exit as EXIT_TT (13) but exit/2 as plain EXIT2 (8), token or not;
-    EXIT2_TT (18) is covered by the hand-driven peer below."""
+    exit with the token (PAYLOAD_EXIT_TT, 25, since DFLAG_EXIT_PAYLOAD is
+    negotiated; EXIT_TT, 13, without it) but exit/2 without one
+    (PAYLOAD_EXIT2, 26). EXIT_TT and EXIT2_TT are covered by the hand-driven
+    peer below."""
     caplog.set_level(logging.DEBUG, logger="pyrlang.dist_proto.base_dist_protocol")
     box = SenderBox()
     erl_pid = await _meet(py_node, erl_node, box)
@@ -136,7 +138,7 @@ async def test_exits_from_traced_process(
     )
     message = await asyncio.wait_for(down.messages_.get(), TIMEOUT)
     assert message[3:] == (linked.pid_, Atom("traced_link_exit"))
-    assert {8, 13} <= _control_numbers(caplog)
+    assert {25, 26} <= _control_numbers(caplog)
 
 
 #

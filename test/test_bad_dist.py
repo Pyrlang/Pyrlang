@@ -192,7 +192,7 @@ async def test_bad_packet(scene: Scene, case: str) -> None:
 # Valid control messages this node does not act on: dropped, connection kept.
 TOLERATED: dict[str, tuple[Any, Any]] = {
     "group_leader": ((7, PID, LOCAL), None),
-    "payload_exit": ((24, PID, LOCAL), Atom("boom")),
+    "spawn_reply": ((31, REF, LOCAL, 0, PID), None),
     "alias_send": ((33, PID, REF), Atom("to_an_alias")),
     "obsolete_unlink": ((4, PID, LOCAL), None),
     "exit_for_no_link": ((3, PID, LOCAL, Atom("boom")), None),

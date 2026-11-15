@@ -24,7 +24,7 @@ from term.atom import Atom
 from term.pid import Pid
 
 from pyrlang.dist_proto import control, handshake
-from pyrlang.dist_proto.flags import DFLAG_SEND_SENDER
+from pyrlang.dist_proto.flags import DFLAG_EXIT_PAYLOAD, DFLAG_SEND_SENDER
 from pyrlang.errors import DistributionError
 from pyrlang.node_db import NodeDB
 
@@ -44,6 +44,10 @@ def _decode_options() -> dict[str, Any]:
     call, because ``codec.binary_to_term`` may add keys to it."""
     return {"bitstring": "BitString"}
 
+
+# Marks a control message that has no payload; None would not do, it is a
+# term (the atom undefined).
+_NO_PAYLOAD: Any = object()
 
 # Ticks per net tick time: the default of OTP's kernel parameter
 # net_tickintensity.
@@ -285,7 +289,7 @@ class BaseDistProtocol(asyncio.Protocol):
         """
         LOG.debug("Dist msg_t=%s; ctrl_t=%s", msg_term, control_term)
 
-        control_term = control.without_token(control_term)
+        control_term, msg_term = control.plain_form(control_term, msg_term)
         ctrl_msg_type = control_term[0]
 
         n = self.get_node()
@@ -311,7 +315,7 @@ class BaseDistProtocol(asyncio.Protocol):
             _, unlink_id, from_pid, to_pid = control_term
             # The ack goes out before anything else can be sent to from_pid.
             ack = (CONTROL_TERM_UNLINK_ID_ACK, unlink_id, to_pid, from_pid)
-            self._control_message(ack, None)
+            self._control_message(ack)
             n.on_unlink_id(from_pid, to_pid)
 
         elif ctrl_msg_type == CONTROL_TERM_UNLINK_ID_ACK:
@@ -427,34 +431,42 @@ class BaseDistProtocol(asyncio.Protocol):
 
         elif m[0] == "monitor_p_exit":
             _, from_pid, to_pid, ref, reason = m
+            if self.peer_flags_ & DFLAG_EXIT_PAYLOAD:
+                ctrl = (control.PAYLOAD_MONITOR_P_EXIT, from_pid, to_pid, ref)
+                return self._control_message(ctrl, reason)
             ctrl = (CONTROL_TERM_MONITOR_P_EXIT, from_pid, to_pid, ref, reason)
-            # LOG.info("Monitor proc exit: %s with %s", from_pid, reason)
-            return self._control_message(ctrl, None)
+            return self._control_message(ctrl)
 
         elif m[0] == "monitor_p":
             _, src_pid, target_pid, ref = m
             ctrl = (CONTROL_TERM_MONITOR_P, src_pid, target_pid, ref)
             # LOG.info("Monitor %s -> %s with %s", src_pid, target_pid, reason)
-            return self._control_message(ctrl, None)
+            return self._control_message(ctrl)
 
         elif m[0] in ["exit", "exit2"]:
             _, from_pid, to_pid, reason = m
+            LOG.info("Sending exit %s (node %s)", to_pid, to_pid.node_name_)
+            if self.peer_flags_ & DFLAG_EXIT_PAYLOAD:
+                # The reason goes as payload, where it may be large.
+                number = (
+                    control.PAYLOAD_EXIT if m[0] == "exit" else control.PAYLOAD_EXIT2
+                )
+                return self._control_message((number, from_pid, to_pid), reason)
             control_tag = CONTROL_TERM_EXIT if m[0] == "exit" else CONTROL_TERM_EXIT2
             ctrl = (control_tag, from_pid, to_pid, reason)
-            LOG.info("Sending exit %s (node %s)", to_pid, to_pid.node_name_)
-            return self._control_message(ctrl, None)
+            return self._control_message(ctrl)
 
         elif m[0] == "link":
             _, pid1, pid2 = m
             ctrl = (CONTROL_TERM_LINK, pid1, pid2)
             LOG.info("Sending link %s <-> %s", pid1, pid2)
-            return self._control_message(ctrl, None)
+            return self._control_message(ctrl)
 
         elif m[0] == "unlink":
             _, unlink_id, from_pid, to_pid = m
             ctrl = (CONTROL_TERM_UNLINK_ID, unlink_id, from_pid, to_pid)
             LOG.info("Sending unlink %s -> %s", from_pid, to_pid)
-            return self._control_message(ctrl, None)
+            return self._control_message(ctrl)
 
         LOG.error("Unhandled message to InConnection %s", m)
 
@@ -473,11 +485,12 @@ class BaseDistProtocol(asyncio.Protocol):
             return CONTROL_TERM_SEND_SENDER, from_pid, dst
         return CONTROL_TERM_SEND, Atom(""), dst
 
-    def _control_message(self, ctrl: tuple[Any, ...], msg: Any) -> None:
-        """Pack a control message and a regular message (can be None) together
+    def _control_message(self, ctrl: tuple[Any, ...], msg: Any = _NO_PAYLOAD) -> None:
+        """Pack a control message and, if given, its payload (a message or an
+        exit reason; None is the atom ``undefined``, a payload like any other)
         and send them over the connection
         """
-        if msg is None:
+        if msg is _NO_PAYLOAD:
             packet = b"p" + codec.term_to_binary(ctrl)
         else:
             packet = b"p" + codec.term_to_binary(ctrl) + codec.term_to_binary(msg)

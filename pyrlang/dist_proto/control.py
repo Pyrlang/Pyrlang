@@ -46,6 +46,11 @@ REG_SEND_TT = 16
 EXIT2_TT = 18
 SEND_SENDER = 22  # OTP 21 (DFLAG_SEND_SENDER): SEND with the sender's pid
 SEND_SENDER_TT = 23
+PAYLOAD_EXIT = 24  # OTP 22 (DFLAG_EXIT_PAYLOAD): the reason is the payload
+PAYLOAD_EXIT_TT = 25
+PAYLOAD_EXIT2 = 26
+PAYLOAD_EXIT2_TT = 27
+PAYLOAD_MONITOR_P_EXIT = 28
 UNLINK_ID = 35  # OTP 23.3, mandatory since OTP 26 (DFLAG_UNLINK_ID)
 UNLINK_ID_ACK = 36
 
@@ -102,6 +107,13 @@ _SHAPES: dict[int, _Shape] = {
     EXIT2_TT: _Shape("EXIT2_TT", (_pid, _pid, _any, _any)),
     SEND_SENDER: _Shape("SEND_SENDER", (_pid, _pid), payload=True),
     SEND_SENDER_TT: _Shape("SEND_SENDER_TT", (_pid, _pid, _any), payload=True),
+    PAYLOAD_EXIT: _Shape("PAYLOAD_EXIT", (_pid, _pid), payload=True),
+    PAYLOAD_EXIT_TT: _Shape("PAYLOAD_EXIT_TT", (_pid, _pid, _any), payload=True),
+    PAYLOAD_EXIT2: _Shape("PAYLOAD_EXIT2", (_pid, _pid), payload=True),
+    PAYLOAD_EXIT2_TT: _Shape("PAYLOAD_EXIT2_TT", (_pid, _pid, _any), payload=True),
+    PAYLOAD_MONITOR_P_EXIT: _Shape(
+        "PAYLOAD_MONITOR_P_EXIT", (_pid_or_name, _pid, _ref), payload=True
+    ),
     UNLINK_ID: _Shape("UNLINK_ID", (_unlink_id, _pid, _pid)),
     UNLINK_ID_ACK: _Shape("UNLINK_ID_ACK", (_unlink_id, _pid, _pid)),
 }
@@ -112,11 +124,6 @@ _SHAPES: dict[int, _Shape] = {
 NOT_HANDLED: dict[int, str] = {
     5: "NODE_LINK",
     7: "GROUP_LEADER",
-    24: "PAYLOAD_EXIT",
-    25: "PAYLOAD_EXIT_TT",
-    26: "PAYLOAD_EXIT2",
-    27: "PAYLOAD_EXIT2_TT",
-    28: "PAYLOAD_MONITOR_P_EXIT",
     29: "SPAWN_REQUEST",
     30: "SPAWN_REQUEST_TT",
     31: "SPAWN_REPLY",
@@ -157,6 +164,24 @@ def decode_payload(payload: bytes, options: Callable[[], dict[str, Any]]) -> Any
     if tail:
         raise DistributionError("%d bytes after the message of a packet" % len(tail))
     return message
+
+
+def plain_form(control: tuple[Any, ...], message: Any) -> tuple[tuple[Any, ...], Any]:
+    """A checked control message and its payload reduced to the few forms
+    the node acts on: an exit reason sent as payload goes back into the
+    control tuple (24-28 become ``EXIT``, ``EXIT2``, ``MONITOR_P_EXIT``),
+    and trace tokens are dropped (see :py:func:`without_token`).
+
+    :return: control message, and the message or None
+    """
+    number = control[0]
+    if number in (PAYLOAD_EXIT, PAYLOAD_EXIT_TT):  # {24|25, From, To[, Token]}
+        return (EXIT, control[1], control[2], message), None
+    if number in (PAYLOAD_EXIT2, PAYLOAD_EXIT2_TT):  # {26|27, From, To[, Token]}
+        return (EXIT2, control[1], control[2], message), None
+    if number == PAYLOAD_MONITOR_P_EXIT:  # {28, FromProc, ToPid, Ref}
+        return (MONITOR_P_EXIT, control[1], control[2], control[3], message), None
+    return without_token(control), message
 
 
 def without_token(control: tuple[Any, ...]) -> tuple[Any, ...]:
@@ -228,9 +253,15 @@ __all__ = [
     "EXIT2_TT",
     "SEND_SENDER",
     "SEND_SENDER_TT",
+    "PAYLOAD_EXIT",
+    "PAYLOAD_EXIT_TT",
+    "PAYLOAD_EXIT2",
+    "PAYLOAD_EXIT2_TT",
+    "PAYLOAD_MONITOR_P_EXIT",
     "UNLINK_ID",
     "UNLINK_ID_ACK",
     "NOT_HANDLED",
+    "plain_form",
     "without_token",
     "split_packet",
     "decode_payload",

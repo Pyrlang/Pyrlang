@@ -87,6 +87,11 @@ Unreleased
     process with a `seq_trace` token (the `_TT` control messages) used to be
     dropped; they are delivered now (the token is not passed on). New
     `Process.handle_message_from(sender, msg)` for passive processes.
+*   `DFLAG_EXIT_PAYLOAD` is advertised: exit reasons and `DOWN` reasons
+    travel as payload (`PAYLOAD_EXIT`, `PAYLOAD_EXIT2`,
+    `PAYLOAD_MONITOR_P_EXIT`) in both directions.
+*   Fixed: sending `None` (the atom `undefined`) as a message produced a
+    packet without a message.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
 
 0.7 (2018-09-11)
