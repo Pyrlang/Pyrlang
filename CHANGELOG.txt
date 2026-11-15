@@ -10,6 +10,12 @@ Unreleased
 *   Bitstrings from Erlang arrive as `term.BitString` (needs pyrlang-term
     with the `bitstring` decode option), so a bitstring sent back stays a
     bitstring instead of becoming a `{Bytes, Bits}` tuple.
+*   `pyrlang.dist_proto.flags` follows OTP 29's `dist.hrl`: new flags up to
+    `DFLAG_NATIVE_RECORDS`, `MANDATORY_DFLAGS_25`/`_26`, `DFLAGS_MANDATORY`,
+    helpers `expand_mandatory_25` and `missing_mandatory`. OTP's names
+    `DFLAG_EXTENDED_REFERENCES`, `DFLAG_EXTENDED_PIDS_PORTS` and
+    `DFLAG_HANDSHAKE_23` are the main ones; the old `DFLAG_EXT_REFS`,
+    `DFLAG_EXT_PIDS_PORTS`, `DFLAGS_HANDSHAKE_23` remain as aliases.
 
 0.7 (2018-09-11)
 ----------------
