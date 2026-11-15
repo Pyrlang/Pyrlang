@@ -51,10 +51,9 @@ gone.
   beyond that.
 - **Not every optional flag is advertised.**
   Besides them `DEFAULT_DFLAGS` has `DFLAG_SEND_SENDER` and
-  `DFLAG_EXIT_PAYLOAD`, `DFLAG_ALIAS`, `DFLAG_ALTACT_SIG` and
-  `DFLAG_SPAWN`, but no `DFLAG_FRAGMENTS`, `DFLAG_DIST_HDR_ATOM_CACHE` or
-  `DFLAG_NATIVE_RECORDS`; each comes with the plan step that implements it
-  (PYRL-16, PYRL-17).
+  `DFLAG_EXIT_PAYLOAD`, `DFLAG_ALIAS`, `DFLAG_ALTACT_SIG`, `DFLAG_SPAWN`
+  and `DFLAG_NATIVE_RECORDS`, but no `DFLAG_FRAGMENTS` or
+  `DFLAG_DIST_HDR_ATOM_CACHE`; they come with plan step PYRL-17.
 
 ## Connected nodes
 

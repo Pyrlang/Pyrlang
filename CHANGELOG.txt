@@ -107,6 +107,8 @@ Unreleased
     lets Erlang's `spawn/4`, `spawn_link/4`, `spawn_monitor/4`, `spawn_opt/5`
     and `spawn_request/5` start a Python `Process`.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
+*   `DFLAG_NATIVE_RECORDS` is advertised: native records of OTP 29 arrive
+    as `term.Record` and can be sent back.
 
 0.7 (2018-09-11)
 ----------------
