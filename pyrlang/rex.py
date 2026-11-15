@@ -39,8 +39,8 @@ class Rex(GenServer):
     async def handle_call(self, msg: Any) -> Any:
         # {call, M, F, A, GroupLeader} is what gen_server:call({rex, Node}, ...)
         # callers and old nodes send, {block_call, ...} is rpc:block_call/4.
-        # rpc:call/4 does not come here: since OTP 23 it is erpc, which needs
-        # spawn requests (DFLAG_SPAWN).
+        # rpc:call/4 does not come here: since OTP 23 it is erpc, a spawn
+        # request for erpc:execute_call/4 (see Node.on_spawn_request).
         if type(msg) != tuple or len(msg) != 5 or msg[0] not in _CALLS:
             LOG.error("rex unknown call msg: %s", msg)
             return
@@ -56,11 +56,11 @@ class Rex(GenServer):
     @info(1, pattern_match.always_match)
     async def handle_info(self, msg: Any) -> None:
         # {Pid, features_request}: OTP's rex asks what this one can do. The
-        # only feature there is, erpc, needs spawn requests, which we lack.
+        # only feature there is, erpc, is served through spawn requests.
         if type(msg) == tuple and len(msg) == 2 and msg[1] == Atom("features_request"):
             node = self.get_node()
-            no_features: list[Atom] = []
-            reply = (Atom("features_reply"), Atom(node.node_name_), no_features)
+            features = [Atom("erpc")]
+            reply = (Atom("features_reply"), Atom(node.node_name_), features)
             sender = msg[0]
             LOG.info(f"Responding to {sender} with features {reply}")
             return await node.send(None, sender, reply)
@@ -70,9 +70,12 @@ class Rex(GenServer):
 
 
 def act_on_msg(msg: tuple[Any, ...]) -> Any:
-    mod = msg[1]
-    fun = msg[2]
-    args = msg[3]
+    return apply(msg[1], msg[2], msg[3])
+
+
+def apply(mod: Any, fun: Any, args: Any) -> Any:
+    """Call the Python function ``mod.fun`` with an argument list as it
+    came from Erlang; an exception is returned, not raised."""
     # The argument list is a list even when Erlang wrote it as a string
     # ([12, 18] travels as STRING_EXT and is decoded as a str).
     if isinstance(args, str):

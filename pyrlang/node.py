@@ -14,11 +14,14 @@
 import asyncio
 import logging
 import sys
-from typing import Any, Dict, Optional, Set, Union
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, Optional, Set, Union
 
 from term import Atom, Pid, Reference
+from term.list import ImproperList
 
-from pyrlang.dist_proto import DistributionFlags, ErlangDistribution
+from pyrlang import rex
+from pyrlang.dist_proto import DistributionFlags, ErlangDistribution, control
 from pyrlang.dist_proto.base_dist_protocol import BaseDistProtocol
 from pyrlang.errors import (
     BadArgError,
@@ -43,6 +46,17 @@ _NOPROC = Atom("noproc")
 
 # Unlink ids are 64-bit and never 0.
 _MAX_UNLINK_ID = (1 << 64) - 1
+
+
+# What became of a spawn request: the content of the SPAWN_REPLY and, for a
+# process that was over before the reply, the exit reason for its link and
+# monitor.
+@dataclass(frozen=True)
+class SpawnResult:
+    result: Union[Pid, Atom]  # the new pid, or why there is none
+    flags: int = 0  # control.SPAWN_REPLY_FLAG_* that were set up
+    exited: bool = False
+    reason: Any = None  # exit reason if exited
 
 
 class Node:
@@ -121,6 +135,9 @@ class Node:
         """ Registered objects dictionary, which maps atoms to pids
         """
 
+        self.spawnables_: Dict[tuple[str, str], Callable[..., Process]] = {}
+        """ What other nodes may spawn: (module, function) -> factory. """
+
         self.aliases_: Dict[Reference, Pid] = {}
         """ Active process aliases (EEP 53) of this node's processes. """
 
@@ -186,6 +203,84 @@ class Node:
     def on_exit_process(self, exiting_pid: Pid, reason: Any) -> None:
         LOG.info("Process %s exited with %s", exiting_pid, reason)
         del self.processes_[exiting_pid]
+
+    def register_spawnable(
+        self, module: str, function: str, factory: Callable[..., Process]
+    ) -> None:
+        """Let other nodes spawn a Python process: Erlang's
+        ``spawn(Node, module, function, Args)`` (and ``spawn_link``,
+        ``spawn_monitor``, ``spawn_opt``, ``spawn_request``) calls
+        ``factory(*Args)``, which must return a new
+        :py:class:`~pyrlang.process.Process`; its pid is what Erlang gets.
+        The ``link`` and ``monitor`` options are honoured. If the factory
+        raises, the spawned process counts as having exited with the
+        exception as its reason.
+        """
+        self.spawnables_[(str(module), str(function))] = factory
+
+    def on_spawn_request(
+        self,
+        req_id: Reference,
+        parent: Pid,
+        module: Atom,
+        function: Atom,
+        options: Any,
+        args: Any,
+    ) -> SpawnResult:
+        """A SPAWN_REQUEST from ``parent`` on another node: start what is
+        registered for ``module:function`` and set up the link and monitor
+        the options ask for (``req_id`` is the monitor's reference).
+
+        As on an Erlang node, a request that cannot run still gets a pid;
+        that process is over at once: reason ``{undef, [{M, F, Args, []}]}``
+        for an unknown function, ``badarg`` for an argument list that is
+        not a list. ``erpc:execute_call/4`` and ``erpc:execute_cast/3``
+        (what ``rpc:call``, ``erpc:call`` and their casts spawn) call a
+        Python function like ``rex`` does.
+        """
+        wanted = control.spawn_options(options)
+        if wanted is None:
+            return SpawnResult(Atom("badopt"))
+        link, monitor = wanted
+        flags = (control.SPAWN_REPLY_FLAG_LINK if link else 0) | (
+            control.SPAWN_REPLY_FLAG_MONITOR if monitor else 0
+        )
+        proc, reason = self._spawn(module, function, args)
+        if proc is None:
+            return SpawnResult(self.register_new_process(None), flags, True, reason)
+        if monitor:
+            proc.add_monitored_by(pid=parent, ref=req_id)
+        if link:
+            proc.link_received(parent)
+        return SpawnResult(proc.pid_, flags)
+
+    def _spawn(
+        self, module: Atom, function: Atom, args: Any
+    ) -> tuple[Optional[Process], Any]:
+        """The process started for ``module:function(args...)``, or None and
+        the reason the process that could not be started "exits" with."""
+        if isinstance(args, str) and not isinstance(args, Atom):
+            args = [ord(c) for c in args]  # a list of small integers
+        if not isinstance(args, list) or isinstance(args, ImproperList):
+            return None, Atom("badarg")
+        factory = self.spawnables_.get((module, function))
+        if factory is None:
+            if module == "erpc" and function == "execute_call" and len(args) == 4:
+                # Its exit reason is the reply (lib/kernel/src/erpc.erl).
+                ref, mod, fun, call_args = args
+                return None, (ref, Atom("return"), rex.apply(mod, fun, call_args))
+            if module == "erpc" and function == "execute_cast" and len(args) == 3:
+                rex.apply(*args)
+                return None, Atom("normal")
+            return None, (Atom("undef"), [(module, function, args, [])])
+        try:
+            proc = factory(*args)
+        except Exception as e:  # a user hook: any failure is the exit reason
+            LOG.exception("Spawning %s:%s failed", module, function)
+            return None, e
+        if not isinstance(proc, Process):
+            return None, (Atom("bad_return_value"), Atom(type(proc).__name__))
+        return proc, None
 
     def create_alias(self, pid: Pid) -> Reference:
         """A new alias for the local process ``pid``: a reference that

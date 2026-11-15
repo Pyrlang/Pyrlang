@@ -14,6 +14,7 @@ import pytest
 from conftest import TIMEOUT, Mailbox
 from raw_peer import FakeNode, RawPeer
 from term import Atom, Pid, Reference, codec
+from term.list import ImproperList
 
 from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.node import Node
@@ -76,6 +77,36 @@ BAD_CONTROL: dict[str, tuple[Any, Any]] = {
     "unlink_id_atom": ((35, Atom("one"), PID, LOCAL), None),
     "unlink_id_from_atom": ((35, 1, Atom("x"), LOCAL), None),
     "unlink_id_ack_bool": ((36, True, PID, LOCAL), None),
+    # SPAWN_REQUEST, as dist.c checks it
+    "spawn_arity_5": ((29, REF, PID, PID, (Atom("m"), Atom("f"), 0)), []),
+    "spawn_req_id_is_pid": ((29, PID, PID, PID, (Atom("m"), Atom("f"), 0), []), []),
+    "spawn_from_atom": (
+        (29, REF, Atom("x"), PID, (Atom("m"), Atom("f"), 0), []),
+        [],
+    ),
+    "spawn_group_leader_atom": (
+        (29, REF, PID, Atom("x"), (Atom("m"), Atom("f"), 0), []),
+        [],
+    ),
+    "spawn_mfa_arity_2": ((29, REF, PID, PID, (Atom("m"), Atom("f")), []), []),
+    "spawn_mfa_module_is_binary": ((29, REF, PID, PID, (b"m", Atom("f"), 0), []), []),
+    "spawn_mfa_arity_is_atom": (
+        (29, REF, PID, PID, (Atom("m"), Atom("f"), Atom("a")), []),
+        [],
+    ),
+    "spawn_options_not_a_list": (
+        (29, REF, PID, PID, (Atom("m"), Atom("f"), 0), Atom("link")),
+        [],
+    ),
+    "spawn_options_improper": (
+        (29, REF, PID, PID, (Atom("m"), Atom("f"), 0), ImproperList([Atom("link")], 1)),
+        [],
+    ),
+    "spawn_without_arguments": (
+        (29, REF, PID, PID, (Atom("m"), Atom("f"), 0), []),
+        None,
+    ),
+    "spawn_tt_arity_6": ((30, REF, PID, PID, (Atom("m"), Atom("f"), 0), []), []),
     # ALTACT_SIG_SEND (OTP 28), as dist.c checks it
     "altact_arity_3": ((37, 0, PID), 1),
     "altact_flags_negative": ((37, -1, PID, LOCAL), 1),

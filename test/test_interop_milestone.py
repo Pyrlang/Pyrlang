@@ -3,7 +3,8 @@
 
 Echo-server ports of ``distribution_SUITE``: Erlang sends a term to a
 registered Python process, gets it back and compares with ``=:=``. Then
-``rpc:call`` through ``rex``, and the scenarios of the examples e05-e07.
+calls through ``rex`` and ``rpc:call``, and the scenarios of the examples
+e05-e07.
 """
 
 import asyncio
@@ -99,12 +100,8 @@ async def test_call_through_rex(erl_node: ErlNode, py_node: Node) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason="PYRL-15: rpc:call/4 is erpc since OTP 23 and needs spawn requests",
-)
 async def test_rpc_call(erl_node: ErlNode, py_node: Node) -> None:
-    """Today: ``{badrpc,notsup}`` (see KNOWN-DIFFERENCES.md)."""
+    """``rpc:call/4`` is erpc since OTP 23: a spawn request (PYRL-15)."""
     expr = "rpc:call('%s', math, gcd, [12, 18])." % py_node.node_name_
     assert await asyncio.to_thread(erl_node.eval, expr) == "6", erl_node.log()
 

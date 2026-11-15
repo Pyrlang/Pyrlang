@@ -313,6 +313,30 @@ class BaseDistProtocol(asyncio.Protocol):
                 sender=control_term[1], receiver=control_term[2], message=msg_term
             )
 
+        elif ctrl_msg_type == control.SPAWN_REQUEST:
+            _, req_id, parent, _group_leader, mfa, options = control_term
+            spawned = n.on_spawn_request(
+                req_id, parent, mfa[0], mfa[1], options, msg_term
+            )
+            reply = (control.SPAWN_REPLY, req_id, parent, spawned.flags, spawned.result)
+            self._control_message(reply)
+            if spawned.exited:
+                # After the reply, like the signals of a process that lived.
+                if spawned.flags & control.SPAWN_REPLY_FLAG_MONITOR:
+                    self.inbox_.put_nowait(
+                        (
+                            "monitor_p_exit",
+                            spawned.result,
+                            parent,
+                            req_id,
+                            spawned.reason,
+                        )
+                    )
+                if spawned.flags & control.SPAWN_REPLY_FLAG_LINK:
+                    self.inbox_.put_nowait(
+                        ("exit", spawned.result, parent, spawned.reason)
+                    )
+
         elif ctrl_msg_type == control.ALIAS_SEND:
             _, from_pid, alias = control_term
             sender = from_pid if isinstance(from_pid, Pid) else None

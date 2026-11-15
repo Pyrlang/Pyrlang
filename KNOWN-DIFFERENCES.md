@@ -51,10 +51,10 @@ gone.
   beyond that.
 - **Not every optional flag is advertised.**
   Besides them `DEFAULT_DFLAGS` has `DFLAG_SEND_SENDER` and
-  `DFLAG_EXIT_PAYLOAD`, `DFLAG_ALIAS` and `DFLAG_ALTACT_SIG`, but no
-  `DFLAG_SPAWN`, `DFLAG_FRAGMENTS`, `DFLAG_DIST_HDR_ATOM_CACHE` or
+  `DFLAG_EXIT_PAYLOAD`, `DFLAG_ALIAS`, `DFLAG_ALTACT_SIG` and
+  `DFLAG_SPAWN`, but no `DFLAG_FRAGMENTS`, `DFLAG_DIST_HDR_ATOM_CACHE` or
   `DFLAG_NATIVE_RECORDS`; each comes with the plan step that implements it
-  (PYRL-15 to PYRL-17).
+  (PYRL-16, PYRL-17).
 
 ## Connected nodes
 
@@ -107,18 +107,38 @@ gone.
 
 ## Remote calls
 
-- **`rpc:call/4,5` and `erpc` answer `{badrpc,notsup}`.** Since OTP 23 they
-  spawn `erpc:execute_call/4` on the target with a spawn request
-  (`DFLAG_SPAWN`), which Pyrlang does not have (plan step PYRL-15). What
-  works: `rpc:block_call(Py, math, gcd, [12, 18])` → `6`, and
-  `gen_server:call({rex, Py}, {call, M, F, A, group_leader()})`. `py.erl`
-  starts its notebook with `rpc:call`, so it is affected.
-- **`rex` reports no features.** OTP's `rex` answers `features_request`
-  with `[erpc]`; Pyrlang's with `[]` (it answered `[erpc]` without having
-  it).
-- **Module and function are Python names.** `rpc:block_call(Py, 'os.path',
+- **Module and function are Python names.** `rpc:call(Py, 'os.path',
   basename, [<<"/a/b">>])` imports `os.path` and calls `basename`. An
-  exception comes back as `{<<"TypeError">>, #{...}}`, not as `{badrpc, _}`.
+  exception comes back as the call's result, `{<<"TypeError">>, #{...}}`,
+  not as `{badrpc, _}` or an `erpc` exception; the same for a module or
+  function that does not exist (OTP: `{badrpc, {'EXIT', {undef, _}}}`).
+- **An `erpc`/`rpc` call runs inside the node's event loop,** like a call
+  to `rex`: no process is created for it (the pid in the spawn reply
+  belongs to nothing), other traffic waits until the function returns,
+  and a timeout on the Erlang side does not stop the function.
+
+## Spawning Python processes from Erlang
+
+- **Only registered functions can be spawned.** `spawn(Py, M, F, Args)`
+  calls the factory given to `Node.register_spawnable(M, F, factory)`
+  with `Args` as positional arguments; the arity is not part of the
+  registration. For anything else Erlang gets a pid whose process is
+  already dead, reason `{undef, [{M, F, Args, []}]}`, as from an OTP node
+  without that function (no error logger report is produced).
+- **A factory that raises gives a dead pid whose exit reason is the
+  exception,** e.g. `{<<"ValueError">>, #{...}}`; one that returns something
+  other than a `Process` gives `{bad_return_value, TypeName}`. OTP's
+  reasons for a crashing initial call are `{Reason, Stacktrace}`.
+- **An argument list that is not a proper list gives exit reason `badarg`**
+  (OTP: `{badarg, Stacktrace}`), one that cannot be decoded closes the
+  connection at once and starts nothing (OTP starts a process that exits
+  with `argument_list_decode_failure`).
+- **Spawn options other than `link` and `monitor` are accepted and
+  ignored** (`priority`, heap sizes, `message_queue_data`, ...), as is
+  the group leader. Options inside `{monitor, Opts}` and `{link, Opts}` are
+  not looked at. An option OTP does not know is answered with `badopt`.
+- **Python cannot spawn on Erlang nodes.** There is no `spawn_request`
+  from Pyrlang; an incoming `SPAWN_REPLY` is logged and dropped.
 
 ## Links and exit signals
 

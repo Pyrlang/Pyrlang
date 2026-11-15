@@ -25,6 +25,7 @@ from typing import Any, Callable, Optional
 
 from term import codec
 from term.atom import Atom
+from term.list import ImproperList
 from term.pid import Pid
 from term.reference import Reference
 
@@ -51,6 +52,9 @@ PAYLOAD_EXIT_TT = 25
 PAYLOAD_EXIT2 = 26
 PAYLOAD_EXIT2_TT = 27
 PAYLOAD_MONITOR_P_EXIT = 28
+SPAWN_REQUEST = 29  # OTP 23 (DFLAG_SPAWN): erlang:spawn_request/5
+SPAWN_REQUEST_TT = 30
+SPAWN_REPLY = 31
 ALIAS_SEND = 33  # OTP 24 (DFLAG_ALIAS): a message to a process alias
 ALIAS_SEND_TT = 34
 UNLINK_ID = 35  # OTP 23.3, mandatory since OTP 26 (DFLAG_UNLINK_ID)
@@ -65,8 +69,31 @@ ALTACT_SIG_FLG_ALIAS = 4  # To is a reference (a process alias)
 ALTACT_SIG_FLG_NAME = 8  # To is an atom (a registered name)
 ALTACT_SIG_FLG_EXIT = 16  # an exit signal; a message otherwise
 
+# Bits of the Flags element of SPAWN_REPLY: what was set up between the
+# requesting process and the new one.
+SPAWN_REPLY_FLAG_LINK = 1
+SPAWN_REPLY_FLAG_MONITOR = 2
+
 # Largest unlink id; ids start at 1.
 _MAX_UNLINK_ID = (1 << 64) - 1
+
+# Spawn options that come as {Name, Value}: all that erts_parse_spawn_opts
+# of OTP 29 takes from another node. Only link and monitor mean something
+# to a Python process.
+_SPAWN_OPTION_NAMES = frozenset(
+    {
+        "link",
+        "monitor",
+        "priority",
+        "async_dist",
+        "message_queue_data",
+        "min_heap_size",
+        "max_heap_size",
+        "min_bin_vheap_size",
+        "fullsweep_after",
+        "scheduler",
+    }
+)
 
 
 def _any(value: Any) -> bool:
@@ -91,6 +118,23 @@ def _ref(value: Any) -> bool:
 
 def _unlink_id(value: Any) -> bool:
     return type(value) is int and 1 <= value <= _MAX_UNLINK_ID
+
+
+def _mfa(value: Any) -> bool:
+    return (
+        type(value) is tuple
+        and len(value) == 3
+        and isinstance(value[0], Atom)
+        and isinstance(value[1], Atom)
+        and type(value[2]) is int
+    )
+
+
+def _proper_list(value: Any) -> bool:
+    # A list of small integers is decoded as a str (and an Atom is a str).
+    return isinstance(value, (list, str)) and not isinstance(
+        value, (ImproperList, Atom)
+    )
 
 
 # What a control message must look like: its name, a check per element after
@@ -124,6 +168,12 @@ _SHAPES: dict[int, _Shape] = {
     PAYLOAD_EXIT2_TT: _Shape("PAYLOAD_EXIT2_TT", (_pid, _pid, _any), payload=True),
     PAYLOAD_MONITOR_P_EXIT: _Shape(
         "PAYLOAD_MONITOR_P_EXIT", (_pid_or_name, _pid, _ref), payload=True
+    ),
+    SPAWN_REQUEST: _Shape(
+        "SPAWN_REQUEST", (_ref, _pid, _pid, _mfa, _proper_list), payload=True
+    ),
+    SPAWN_REQUEST_TT: _Shape(
+        "SPAWN_REQUEST_TT", (_ref, _pid, _pid, _mfa, _proper_list, _any), payload=True
     ),
     # OTP does not look at the sender of an alias message (dist.c).
     ALIAS_SEND: _Shape("ALIAS_SEND", (_any, _ref), payload=True),
@@ -171,8 +221,6 @@ def _check_altact(control: tuple[Any, ...]) -> None:
 NOT_HANDLED: dict[int, str] = {
     5: "NODE_LINK",
     7: "GROUP_LEADER",
-    29: "SPAWN_REQUEST",
-    30: "SPAWN_REQUEST_TT",
     31: "SPAWN_REPLY",
     32: "SPAWN_REPLY_TT",
 }
@@ -258,7 +306,32 @@ def without_token(control: tuple[Any, ...]) -> tuple[Any, ...]:
         return (SEND_SENDER, control[1], control[2])
     if number == ALIAS_SEND_TT:  # {34, FromPid, Alias, Token}
         return (ALIAS_SEND, control[1], control[2])
+    if number == SPAWN_REQUEST_TT:  # {30, ReqId, From, GL, MFA, Opts, Token}
+        return (SPAWN_REQUEST,) + control[1:6]
     return control
+
+
+def spawn_options(options: Any) -> Optional[tuple[bool, bool]]:
+    """What the option list of a checked ``SPAWN_REQUEST`` asks for.
+
+    :return: (link, monitor), or None if an option is not one a node may
+        send (the request is then answered with the error ``badopt``)
+    """
+    if not isinstance(options, list):
+        return None  # a str: a list of integers
+    link = monitor = False
+    for option in options:
+        if type(option) is tuple and len(option) == 2:
+            name = option[0]
+            if not isinstance(name, Atom) or name not in _SPAWN_OPTION_NAMES:
+                return None
+        elif isinstance(option, Atom) and option in ("link", "monitor"):
+            name = option
+        else:
+            return None
+        link = link or name == "link"
+        monitor = monitor or name == "monitor"
+    return link, monitor
 
 
 def check_control(control: Any, has_payload: bool) -> bool:
@@ -322,6 +395,12 @@ __all__ = [
     "PAYLOAD_EXIT2",
     "PAYLOAD_EXIT2_TT",
     "PAYLOAD_MONITOR_P_EXIT",
+    "SPAWN_REQUEST",
+    "SPAWN_REQUEST_TT",
+    "SPAWN_REPLY",
+    "SPAWN_REPLY_FLAG_LINK",
+    "SPAWN_REPLY_FLAG_MONITOR",
+    "spawn_options",
     "ALIAS_SEND",
     "ALIAS_SEND_TT",
     "UNLINK_ID",
