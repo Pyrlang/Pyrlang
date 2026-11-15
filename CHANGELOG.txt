@@ -111,8 +111,8 @@ Unreleased
     node, 72 for `Node(hidden=True)`; it was always 77), replies are read
     completely however they are split, host names are resolved without
     blocking the event loop, and every wait has a 5 s timeout. A failure
-    is an `EPMDConnectionError` with the address and the cause; a send to
-    a node whose EPMD cannot be asked raises `NodeException`.
+    is an `EPMDConnectionError` with the address and the cause, also from
+    a send to a node whose EPMD cannot be asked (it was an `OSError`).
     `EPMDClient.connect()` no longer retries for 25 s and returns `False`:
     it raises at once. `EPMDClient.close()` is safe before `connect()`.
 *   New `await Node.wait_started()`: returns when the node listens and is

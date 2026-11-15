@@ -417,13 +417,13 @@ async def test_port_query_bad_reply(
     monkeypatch: pytest.MonkeyPatch, new_node: Any, pieces: list[bytes]
 ) -> None:
     """A malformed answer is an ``EPMDConnectionError`` for a direct query
-    and a ``NodeException`` for a send to that node."""
+    and for a send to that node."""
     async with fake_epmd(monkeypatch, port=pieces):
         with pytest.raises(EPMDConnectionError):
             await EPMDClient.query_node("abc@127.0.0.1")
         node = new_node()
         await asyncio.wait_for(node.wait_started(), TIMEOUT)
-        with pytest.raises(NodeException):
+        with pytest.raises(EPMDConnectionError):
             await node.send(None, (Atom("abc@127.0.0.1"), Atom("x")), 1)
 
 

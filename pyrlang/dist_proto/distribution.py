@@ -25,7 +25,6 @@ from pyrlang.dist_proto import DistClientProtocol
 from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.errors import (
     DistributionError,
-    EPMDConnectionError,
     NodeException,
     SimultaneousConnectError,
 )
@@ -183,8 +182,9 @@ class ErlangDistribution:
         :return: True once the connection is established; False if EPMD does
             not know the node
         :raises DistributionError: the handshake failed or timed out
-        :raises NodeException: the node's EPMD cannot be asked, or this node
-            does not use EPMD and no address was given
+        :raises EPMDConnectionError: the node's EPMD cannot be asked
+        :raises NodeException: this node does not use EPMD and no address
+            was given
         """
         task = self.connecting_.get(remote_node)
         if task is None:
@@ -216,12 +216,7 @@ class ErlangDistribution:
                         "EPMD: connect with Node.connect(name, host, port)"
                         % remote_node
                     )
-                try:
-                    query_result = await EPMDClient.query_node(remote_node)
-                except EPMDConnectionError as e:
-                    raise NodeException(
-                        "Cannot find node %s: %s" % (remote_node, e)
-                    ) from e
+                query_result = await EPMDClient.query_node(remote_node)
             if query_result is None:
                 # Connection to node failed, node is not known
                 return False

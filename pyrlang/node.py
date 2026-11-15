@@ -26,6 +26,7 @@ from pyrlang.dist_proto.base_dist_protocol import BaseDistProtocol
 from pyrlang.errors import (
     BadArgError,
     DistributionError,
+    EPMDConnectionError,
     NodeException,
     ProcessNotFoundError,
     PyrlangException,
@@ -611,6 +612,7 @@ class Node:
         :param message: A crafted tuple with command name and some more
             values
         :raises NodeException: if the node is not known to EPMD
+        :raises EPMDConnectionError: if the node's EPMD cannot be asked
         :raises DistributionError: if the handshake with the node fails
         """
         if self.is_exiting_:
@@ -943,7 +945,7 @@ class Node:
                 receiver_node=owner.node_name_,
                 message=("monitor_p_exit", monitored, owner, ref, reason),
             )
-        except (NodeException, DistributionError) as e:
+        except (NodeException, EPMDConnectionError, DistributionError) as e:
             # The other node is gone; its monitor ended with 'noconnection'.
             LOG.info("Monitor exit %s -> %s not sent: %s", monitored, owner, e)
 
@@ -962,7 +964,7 @@ class Node:
             return
         try:
             await self._link_exit(sender=sender, receiver=receiver, reason=reason)
-        except (NodeException, DistributionError) as e:
+        except (NodeException, EPMDConnectionError, DistributionError) as e:
             # The other node is gone; it sees 'noconnection' for the link.
             LOG.info("Exit signal %s -> %s not sent: %s", sender, receiver, e)
 
