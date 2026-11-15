@@ -51,10 +51,10 @@ gone.
   beyond that.
 - **Not every optional flag is advertised.**
   Besides them `DEFAULT_DFLAGS` has `DFLAG_SEND_SENDER` and
-  `DFLAG_EXIT_PAYLOAD`, but no `DFLAG_SPAWN`, `DFLAG_ALIAS`,
+  `DFLAG_EXIT_PAYLOAD` and `DFLAG_ALIAS`, but no `DFLAG_SPAWN`,
   `DFLAG_FRAGMENTS`, `DFLAG_DIST_HDR_ATOM_CACHE`, `DFLAG_ALTACT_SIG` or
   `DFLAG_NATIVE_RECORDS`; each comes with the plan step that implements it
-  (PYRL-13 to PYRL-17).
+  (PYRL-14 to PYRL-17).
 
 ## Connected nodes
 
@@ -80,6 +80,21 @@ gone.
   running node (`net_kernel:set_net_ticktime/1,2`); Pyrlang takes
   `Node(net_ticktime=...)` once. A peer is given up after 1.0–1.25 tick
   times of silence, as in OTP with intensity 4.
+
+## Aliases
+
+- **An alias has no options.** `Process.alias()` is `alias([explicit_unalias])`:
+  it stays active until `unalias` or the exit of the process. There is no
+  `reply` alias (removed by the first message) and no alias made by
+  `monitor/3` or `spawn_request`.
+- **A message to an alias on another node needs a sender.**
+  `Node.send(None, AliasOfErlangProcess, Msg)` raises `BadArgError`: the
+  control messages carry the sender's pid. Erlang always has one.
+- **An alias is any reference of the node.** Erlang tells alias references
+  from others by their layout; `Process.alias()` returns an ordinary
+  3-word reference. Example: `PyAlias ! Msg` on OTP 25–29 is sent to
+  Pyrlang as an alias message all the same, and a message to any other
+  reference of the node is dropped like one to a removed alias.
 
 ## Remote calls
 

@@ -92,6 +92,10 @@ Unreleased
     `PAYLOAD_MONITOR_P_EXIT`) in both directions.
 *   Fixed: sending `None` (the atom `undefined`) as a message produced a
     packet without a message.
+*   Process aliases (EEP 53): `Process.alias()` returns a reference that
+    `Node.send` and Erlang's `!` accept as a destination until
+    `Process.unalias(ref)` or the process exits; `Node.send` also sends to
+    aliases of Erlang processes. `DFLAG_ALIAS` is advertised.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
 
 0.7 (2018-09-11)

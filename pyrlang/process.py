@@ -105,6 +105,9 @@ class Process:
             active, or the id of our unlink that the other side has not
             acknowledged yet (the link is then inactive). """
 
+        self._aliases: Set[Reference] = set()
+        """ Active aliases of this process; removed when it exits. """
+
         self._signals: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         """ Exit (and maybe later other) signals are placed here and handled
             at safe moments of time between handling messages. """
@@ -233,6 +236,27 @@ class Process:
         else:
             self.inbox_.put_nowait(msg)
 
+    def alias(self) -> Reference:
+        """Create a process alias (EEP 53): a reference that can be used as
+        a destination of ``Node.send`` here and of ``!`` on Erlang nodes,
+        until :py:meth:`unalias` is called or the process exits. Useful as
+        the reply address of a request: late replies to a removed alias are
+        dropped instead of piling up in the inbox.
+        """
+        alias = self.get_node().create_alias(self.pid_)
+        self._aliases.add(alias)
+        return alias
+
+    def unalias(self, alias: Reference) -> bool:
+        """Deactivate an alias of this process.
+
+        :return: True if it was an active alias of this process
+        """
+        if alias not in self._aliases:
+            return False
+        self._aliases.discard(alias)
+        return self.get_node().remove_alias(alias)
+
     def links(self) -> Set[Pid]:
         """The processes this one is linked to (active links only)."""
         return {pid for pid, unlink_id in self._links.items() if unlink_id is None}
@@ -326,6 +350,9 @@ class Process:
         self._trigger_links(reason)
 
         n = self.node_db.get(self.node_name_)
+        for alias in self._aliases:
+            n.remove_alias(alias)
+        self._aliases.clear()
         n.on_exit_process(self.pid_, reason)
 
     def get_node(self) -> "pyrlang.Node":

@@ -33,8 +33,9 @@ from pyrlang.rex import Rex
 
 LOG = logging.getLogger(__name__)
 
-# A pid, a registered name, or a (node name, pid or name) pair.
-_Receiver = Union[Pid, Atom, tuple[Any, Any]]
+# A pid, a registered name, a process alias, or a (node name, pid or name)
+# pair.
+_Receiver = Union[Pid, Atom, Reference, tuple[Any, Any]]
 
 
 # Exit reason of a link to a process that does not exist.
@@ -120,6 +121,9 @@ class Node:
         """ Registered objects dictionary, which maps atoms to pids
         """
 
+        self.aliases_: Dict[Reference, Pid] = {}
+        """ Active process aliases (EEP 53) of this node's processes. """
+
         self.is_exiting_ = False
 
         self.node_opts_ = DistributionFlags(cookie=cookie, net_ticktime=net_ticktime)
@@ -182,6 +186,25 @@ class Node:
     def on_exit_process(self, exiting_pid: Pid, reason: Any) -> None:
         LOG.info("Process %s exited with %s", exiting_pid, reason)
         del self.processes_[exiting_pid]
+
+    def create_alias(self, pid: Pid) -> Reference:
+        """A new alias for the local process ``pid``: a reference that
+        :py:meth:`send` and other nodes accept as a destination. Use
+        :py:meth:`pyrlang.process.Process.alias`, which also removes the
+        alias when the process exits.
+        """
+        alias = Reference.create(
+            node_name=self.node_name_, creation=self.dist_.creation_
+        )
+        self.aliases_[alias] = pid
+        return alias
+
+    def remove_alias(self, alias: Reference) -> bool:
+        """Deactivate an alias: messages sent to it from now on are dropped.
+
+        :return: True if the alias was active
+        """
+        return self.aliases_.pop(alias, None) is not None
 
     def register_new_process(self, proc: Optional[Process] = None) -> Pid:
         """Generate a new pid and add the process to the process dictionary.
@@ -261,10 +284,12 @@ class Node:
 
         :param sender: Message sender
         :type sender: term.pid.Pid or None
-        :type receiver: term.pid.Pid or term.atom.Atom or Tuple[Atom, Pid or
-            Atom]
-        :param receiver: Message receiver, a pid, or a name, or a tuple with
-            node name and a receiver on the remote node.
+        :type receiver: term.pid.Pid or term.atom.Atom or
+            term.reference.Reference or Tuple[Atom, Pid or Atom]
+        :param receiver: Message receiver, a pid, or a name, or a process
+            alias (a message to an alias that is not active is dropped
+            silently; an alias on another node needs ``sender``), or a tuple
+            with node name and a receiver on the remote node.
         :param message: Any value which will be placed into the receiver
             inbox. Pyrlang processes use tuples but that is not enforced
             for your own processes.
@@ -298,6 +323,19 @@ class Node:
 
         elif isinstance(receiver, Atom):
             return self._send_local_registered(receiver, message, sender)
+
+        elif isinstance(receiver, Reference):
+            if receiver.node_name_ == self.node_name_:
+                return self.on_alias_send(sender, receiver, message)
+            if sender is None:
+                # The control messages for aliases carry the sender's pid.
+                raise BadArgError("Sending to a remote alias needs a sender pid")
+            return await self._send_remote(
+                sender=sender,
+                dst_node=str(receiver.node_name_),
+                receiver=receiver,
+                message=message,
+            )
 
         raise NodeException("Don't know how to send to %s" % receiver)
 
@@ -376,6 +414,19 @@ class Node:
             dst.deliver_message(msg=message, sender=sender)
         else:
             LOG.warning("Node._send_local: receiver {receiver} does not exist")
+
+    def on_alias_send(
+        self, sender: Optional[Pid], alias: Reference, message: Any
+    ) -> None:
+        """A message for a process alias of this node, from a local sender
+        or another node. Dropped if the alias is not active (removed, its
+        process gone, or not one of this node's references).
+        """
+        pid = self.aliases_.get(alias)
+        if pid is None:
+            LOG.debug("Message to inactive alias %s dropped", alias)
+            return
+        self._send_local(pid, message, sender)
 
     async def _send_remote(
         self, sender: Optional[Pid], dst_node: str, receiver: Any, message: Any
@@ -687,6 +738,7 @@ class Node:
             p.exit(Atom("killed"))
         self.processes_.clear()
         self.reg_names_.clear()
+        self.aliases_.clear()
 
         for dproto in self.dist_nodes_.values():
             dproto.destroy()

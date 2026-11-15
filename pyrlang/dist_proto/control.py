@@ -51,6 +51,8 @@ PAYLOAD_EXIT_TT = 25
 PAYLOAD_EXIT2 = 26
 PAYLOAD_EXIT2_TT = 27
 PAYLOAD_MONITOR_P_EXIT = 28
+ALIAS_SEND = 33  # OTP 24 (DFLAG_ALIAS): a message to a process alias
+ALIAS_SEND_TT = 34
 UNLINK_ID = 35  # OTP 23.3, mandatory since OTP 26 (DFLAG_UNLINK_ID)
 UNLINK_ID_ACK = 36
 
@@ -114,6 +116,9 @@ _SHAPES: dict[int, _Shape] = {
     PAYLOAD_MONITOR_P_EXIT: _Shape(
         "PAYLOAD_MONITOR_P_EXIT", (_pid_or_name, _pid, _ref), payload=True
     ),
+    # OTP does not look at the sender of an alias message (dist.c).
+    ALIAS_SEND: _Shape("ALIAS_SEND", (_any, _ref), payload=True),
+    ALIAS_SEND_TT: _Shape("ALIAS_SEND_TT", (_any, _ref, _any), payload=True),
     UNLINK_ID: _Shape("UNLINK_ID", (_unlink_id, _pid, _pid)),
     UNLINK_ID_ACK: _Shape("UNLINK_ID_ACK", (_unlink_id, _pid, _pid)),
 }
@@ -128,8 +133,6 @@ NOT_HANDLED: dict[int, str] = {
     30: "SPAWN_REQUEST_TT",
     31: "SPAWN_REPLY",
     32: "SPAWN_REPLY_TT",
-    33: "ALIAS_SEND",
-    34: "ALIAS_SEND_TT",
     37: "ALTACT_SIG_SEND",
 }
 
@@ -199,6 +202,8 @@ def without_token(control: tuple[Any, ...]) -> tuple[Any, ...]:
         return (EXIT2, control[1], control[2], control[4])
     if number == SEND_SENDER_TT:  # {23, FromPid, ToPid, Token}
         return (SEND_SENDER, control[1], control[2])
+    if number == ALIAS_SEND_TT:  # {34, FromPid, Alias, Token}
+        return (ALIAS_SEND, control[1], control[2])
     return control
 
 
@@ -258,6 +263,8 @@ __all__ = [
     "PAYLOAD_EXIT2",
     "PAYLOAD_EXIT2_TT",
     "PAYLOAD_MONITOR_P_EXIT",
+    "ALIAS_SEND",
+    "ALIAS_SEND_TT",
     "UNLINK_ID",
     "UNLINK_ID_ACK",
     "NOT_HANDLED",

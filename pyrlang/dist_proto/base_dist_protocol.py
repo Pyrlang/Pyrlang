@@ -22,9 +22,14 @@ from typing import TYPE_CHECKING, Any, NoReturn, Optional, Tuple, Union
 from term import codec, util
 from term.atom import Atom
 from term.pid import Pid
+from term.reference import Reference
 
 from pyrlang.dist_proto import control, handshake
-from pyrlang.dist_proto.flags import DFLAG_EXIT_PAYLOAD, DFLAG_SEND_SENDER
+from pyrlang.dist_proto.flags import (
+    DFLAG_ALIAS,
+    DFLAG_EXIT_PAYLOAD,
+    DFLAG_SEND_SENDER,
+)
 from pyrlang.errors import DistributionError
 from pyrlang.node_db import NodeDB
 
@@ -307,6 +312,11 @@ class BaseDistProtocol(asyncio.Protocol):
                 sender=control_term[1], receiver=control_term[2], message=msg_term
             )
 
+        elif ctrl_msg_type == control.ALIAS_SEND:
+            _, from_pid, alias = control_term
+            sender = from_pid if isinstance(from_pid, Pid) else None
+            n.on_alias_send(sender, alias, msg_term)
+
         elif ctrl_msg_type == CONTROL_TERM_LINK:
             _, from_pid, to_pid = control_term
             await n.on_link(from_pid, to_pid)
@@ -426,7 +436,10 @@ class BaseDistProtocol(asyncio.Protocol):
         if m[0] == "send":
             _, from_pid, dst, msg = m
             ctrl = self._control_term_send(from_pid=from_pid, dst=dst)
-            # LOG.info("Control msg %s; %s" % (ctrl, msg))
+            if ctrl is None:
+                # As OTP: what the receiving node cannot handle is dropped.
+                LOG.debug("%s has no aliases: message dropped", self.peer_name_)
+                return None
             return self._control_message(ctrl, msg)
 
         elif m[0] == "monitor_p_exit":
@@ -471,15 +484,20 @@ class BaseDistProtocol(asyncio.Protocol):
         LOG.error("Unhandled message to InConnection %s", m)
 
     def _control_term_send(
-        self, from_pid: Optional[Pid], dst: Union[Atom, Pid]
-    ) -> tuple[Any, ...]:
+        self, from_pid: Optional[Pid], dst: Union[Atom, Pid, Reference]
+    ) -> Optional[tuple[Any, ...]]:
         """Creates a control term for dist protocol.
 
         :type from_pid: term.pid.Pid
-        :type dst: term.atom.Atom or term.pid.Pid
+        :type dst: term.atom.Atom or term.pid.Pid or term.reference.Reference
+        :return: None if the peer cannot receive a message for ``dst``
         """
         if isinstance(dst, Atom):
             return CONTROL_TERM_REG_SEND, from_pid, Atom(""), dst
+        if isinstance(dst, Reference):
+            if self.peer_flags_ & DFLAG_ALIAS:
+                return control.ALIAS_SEND, from_pid, dst
+            return None
         if isinstance(from_pid, Pid) and self.peer_flags_ & DFLAG_SEND_SENDER:
             # The peer understands SEND_SENDER, which tells it who sends.
             return CONTROL_TERM_SEND_SENDER, from_pid, dst
