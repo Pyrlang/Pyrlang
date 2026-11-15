@@ -199,7 +199,5 @@ class DistClientProtocol(BaseDistProtocol):
         self.report_dist_connected()
         self.handshake_done_.set_result(None)
 
-        # TODO: start timer with node_opts_.network_tick_time_
-
         LOG.info("Outgoing dist connection: established with %s", self.peer_name_)
         return b""

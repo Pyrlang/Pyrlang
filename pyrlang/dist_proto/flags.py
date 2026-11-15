@@ -207,10 +207,16 @@ class DistributionFlags:
     by this node, and the network cookie.
     """
 
-    def __init__(self, cookie: str, dflags: int = DEFAULT_DFLAGS) -> None:
+    def __init__(
+        self, cookie: str, dflags: int = DEFAULT_DFLAGS, net_ticktime: float = 60
+    ) -> None:
         self.dflags_ = dflags
         self.cookie_ = cookie
-        self.network_tick_time_ = 60
+        self.network_tick_time_ = net_ticktime
+        """ Seconds; OTP's kernel parameter net_ticktime. A tick is sent every
+            quarter of it on an idle connection, and a peer silent for this
+            long (plus up to a quarter) is considered down. Connected nodes
+            should use the same value. """
 
     def set_node_published(self) -> None:
         self.dflags_ |= DFLAG_PUBLISHED

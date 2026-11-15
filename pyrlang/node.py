@@ -70,13 +70,25 @@ class Node:
     node_db = NodeDB()
     """ All existing local Node objects indexed by node_name: str """
 
-    def __init__(self, node_name: str, cookie: str, hidden: bool = False) -> None:
+    def __init__(
+        self,
+        node_name: str,
+        cookie: str,
+        hidden: bool = False,
+        net_ticktime: float = 60,
+    ) -> None:
         """Sets up the new node, initiating EPMD connection as necessary
         :param node_name: str
         :param cookie: str
         :param hidden: bool - set to True if you want node to be hidden
             (i.e. not visible in remote ``nodes().``)
+        :param net_ticktime: seconds, as OTP's kernel parameter of that name
+            (default 60 there too): an idle connection is ticked every quarter
+            of it, and a node silent for that long is considered down. Use
+            the value the Erlang nodes use.
         """
+        if not net_ticktime > 0:
+            raise BadArgError("net_ticktime must be positive")
         self.node_name_: str = node_name
         """ Node name as seen on the network. Use full node names here:
             ``name@hostname`` """
@@ -110,7 +122,7 @@ class Node:
 
         self.is_exiting_ = False
 
-        self.node_opts_ = DistributionFlags(cookie=cookie)
+        self.node_opts_ = DistributionFlags(cookie=cookie, net_ticktime=net_ticktime)
         """ Distribution options object with feature support flags packed into 
             an integer. The remote node will receive these flags to know what
             features we can support.

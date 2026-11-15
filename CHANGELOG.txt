@@ -77,6 +77,11 @@ Unreleased
     connection with one log line; it used to raise inside a background
     task or be silently half-processed. New module
     `pyrlang.dist_proto.control`.
+*   Ticks follow OTP's `net_ticktime`: new `Node(..., net_ticktime=60)`. An
+    idle connection is ticked every quarter of it (it was every 15 s, so
+    Erlang nodes with a tick time under a minute dropped Pyrlang), and a
+    node silent for 1.0 to 1.25 tick times is considered down (it was a
+    fixed 30 to 50 s). Timers of a closed connection are cancelled.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
 
 0.7 (2018-09-11)

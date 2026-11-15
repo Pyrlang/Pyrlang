@@ -140,8 +140,6 @@ class DistServerProtocol(BaseDistProtocol):
         self.state_ = self.CONNECTED
         self.report_dist_connected()
 
-        # TODO: start timer with node_opts_.network_tick_time_
-
         LOG.info("Incoming dist established from %s", self.peer_name_)
         return b""
 

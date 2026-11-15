@@ -68,6 +68,12 @@ gone.
   a `REG_SEND` whose message is cut → the connection is closed, linked
   processes get `noconnection`.
 
+- **Tick intensity is fixed at 4 and the tick time is set per node only.**
+  OTP has `net_tickintensity` (4..1000) and can change the tick time of a
+  running node (`net_kernel:set_net_ticktime/1,2`); Pyrlang takes
+  `Node(net_ticktime=...)` once. A peer is given up after 1.0–1.25 tick
+  times of silence, as in OTP with intensity 4.
+
 ## Remote calls
 
 - **`rpc:call/4,5` and `erpc` answer `{badrpc,notsup}`.** Since OTP 23 they

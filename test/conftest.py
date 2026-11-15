@@ -17,6 +17,7 @@ Every process a fixture starts is stopped by the same fixture.
 """
 
 import asyncio
+import contextlib
 import itertools
 import os
 import platform
@@ -353,17 +354,13 @@ def erl_nodes(otp: Otp, epmd_port: int) -> Iterator[ErlNodes]:
             node.stop()
 
 
-@pytest_asyncio.fixture
-async def py_node(
-    epmd_port: int, request: pytest.FixtureRequest
-) -> AsyncIterator[Node]:
-    """A Pyrlang node in the test's loop, registered in the private EPMD.
-
-    Its cookie is ``COOKIE``, or the value given through
-    ``@pytest.mark.parametrize("py_node", [cookie], indirect=True)``.
-    """
+@contextlib.asynccontextmanager
+async def started_node(epmd_port: int, **node_args: Any) -> AsyncIterator[Node]:
+    """A Pyrlang node (``Node(**node_args)``, cookie ``COOKIE`` by default)
+    in the running loop, registered in the EPMD at ``epmd_port``."""
     name = unique_name("py")
-    node = Node(node_name=name, cookie=getattr(request, "param", COOKIE))
+    node_args.setdefault("cookie", COOKIE)
+    node = Node(node_name=name, **node_args)
     try:
         deadline = time.monotonic() + TIMEOUT
         while await EPMDClient.query_node(name, epmd_port) is None:
@@ -373,6 +370,19 @@ async def py_node(
         yield node
     finally:
         node.destroy()
+
+
+@pytest_asyncio.fixture
+async def py_node(
+    epmd_port: int, request: pytest.FixtureRequest
+) -> AsyncIterator[Node]:
+    """A Pyrlang node in the test's loop, registered in the private EPMD.
+
+    Its cookie is ``COOKIE``, or the value given through
+    ``@pytest.mark.parametrize("py_node", [cookie], indirect=True)``.
+    """
+    async with started_node(epmd_port, cookie=getattr(request, "param", COOKIE)) as n:
+        yield n
 
 
 # A Pyrlang process whose messages a test can await.

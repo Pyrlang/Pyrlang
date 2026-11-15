@@ -17,7 +17,6 @@
 import asyncio
 import logging
 import struct
-import time
 from typing import TYPE_CHECKING, Any, NoReturn, Optional, Tuple, Union
 
 from term import codec, util
@@ -44,6 +43,10 @@ def _decode_options() -> dict[str, Any]:
     call, because ``codec.binary_to_term`` may add keys to it."""
     return {"bitstring": "BitString"}
 
+
+# Ticks per net tick time: the default of OTP's kernel parameter
+# net_tickintensity.
+TICK_INTENSITY = 4
 
 CONTROL_TERM_LINK = 1
 CONTROL_TERM_SEND = 2
@@ -136,12 +139,24 @@ class BaseDistProtocol(asyncio.Protocol):
         self.inbox_task_: Optional[asyncio.Task[None]] = None
         """ Runs listen_on_inbox while connected; cancelled on close. """
 
-        self._last_interaction = time.time()
+        self.tick_timer_: Optional[asyncio.TimerHandle] = None
+        """ Fires every quarter of the net tick time while connected. """
+
+        self.tick_interval_ = 0.0
+        """ Seconds between two ticks: net_ticktime / TICK_INTENSITY. """
+
+        self.received_since_tick_ = False
+        self.sent_since_tick_ = False
+        self.silent_ticks_ = 0
+        """ Ticks in a row during which the peer sent nothing. """
 
     def destroy(self) -> None:
         """Close the connection; safe to call more than once."""
         self.state_ = self.DISCONNECTED
         self.unconsumed_data_ = b""
+        if self.tick_timer_ is not None:
+            self.tick_timer_.cancel()
+            self.tick_timer_ = None
         if self.inbox_task_ is not None:
             self.inbox_task_.cancel()
             self.inbox_task_ = None
@@ -154,10 +169,6 @@ class BaseDistProtocol(asyncio.Protocol):
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         """Connection has been accepted and established (callback)."""
-        # Ping the remote periodically if our state is CONNECTED
-        self._schedule_periodic_ping_remote()
-        # Check that there's been some activity between the nodes
-        self._schedule_periodic_alive_check()
         sock = transport.get_extra_info("socket")
         if isinstance(transport, asyncio.Transport):
             self.transport_ = transport
@@ -167,7 +178,7 @@ class BaseDistProtocol(asyncio.Protocol):
         self.state_ = self.RECV_NAME
 
     def data_received(self, data: bytes) -> None:
-        self._last_interaction = time.time()
+        self.received_since_tick_ = True
         self.unconsumed_data_ += data
         try:
             while self._data_received_inner():
@@ -264,6 +275,7 @@ class BaseDistProtocol(asyncio.Protocol):
             self.raise_protocol_error(
                 "Transport is None in _send_packet4 [internal error]"
             )
+        self.sent_since_tick_ = True
         self.transport_.write(msg)
 
     async def on_passthrough_message(self, control_term: Any, msg_term: Any) -> None:
@@ -358,31 +370,45 @@ class BaseDistProtocol(asyncio.Protocol):
             self._handle_one_inbox_message(msg)
             self.inbox_.task_done()
 
-    def _periodic_ping_remote(self) -> None:
-        if not self.transport_ or self.transport_.is_closing():
-            return
-        self._schedule_periodic_ping_remote()
+    def _start_ticking(self) -> None:
+        """Start the tick timer of an established connection."""
+        ticktime = self.get_node().node_opts_.network_tick_time_
+        self.tick_interval_ = ticktime / TICK_INTENSITY
+        self.received_since_tick_ = True
+        self.sent_since_tick_ = False
+        self.silent_ticks_ = 0
+        self._schedule_tick()
 
-        if self.state_ == self.CONNECTED and self.packet_len_size_ == 4:
-            LOG.debug("sending periodic ping for %s", self)
-            self._send_packet4(b"")
-
-    def _schedule_periodic_ping_remote(self) -> None:
-        asyncio.get_running_loop().call_later(15.0, self._periodic_ping_remote)
-
-    def _periodic_alive_check(self) -> None:
-        if not self.transport_ or self.transport_.is_closing():
-            return
-        self._schedule_periodic_alive_check()
-        t = time.time() - self._last_interaction
-        LOG.debug(
-            "last interaction for dist com with %s was %ss ago", self.peer_name_, t
+    def _schedule_tick(self) -> None:
+        self.tick_timer_ = asyncio.get_running_loop().call_later(
+            self.tick_interval_, self._tick
         )
-        if t > 30:
-            self.destroy()
 
-    def _schedule_periodic_alive_check(self) -> None:
-        asyncio.get_running_loop().call_later(20, self._periodic_alive_check)
+    def _tick(self) -> None:
+        """Once per quarter of the net tick time, as ``dist_util``'s ticker:
+        tell the peer we are alive if nothing else was sent, and give the
+        peer up after four ticks in a row without a byte from it, which is
+        1.0 to 1.25 tick times of silence."""
+        if self.transport_ is None or self.transport_.is_closing():
+            return
+        if self.received_since_tick_:
+            self.silent_ticks_ = 0
+        else:
+            self.silent_ticks_ += 1
+            if self.silent_ticks_ >= TICK_INTENSITY:
+                LOG.error(
+                    "Node %s not responding: closing the connection (net tick "
+                    "time %s s)",
+                    self.peer_name_,
+                    self.tick_interval_ * TICK_INTENSITY,
+                )
+                self.destroy()
+                return
+        if not self.sent_since_tick_:
+            self._send_packet4(b"")  # a tick
+        self.received_since_tick_ = False
+        self.sent_since_tick_ = False
+        self._schedule_tick()
 
     def _handle_one_inbox_message(self, m: tuple[Any, ...]) -> None:
         # Send a ('send', Dst, Msg) to deliver a message to the other side
@@ -505,6 +531,7 @@ class BaseDistProtocol(asyncio.Protocol):
             old.destroy()
             n.on_dist_node_down(self.peer_name_)
         n.register_dist_node(self.peer_name_, self)
+        self._start_ticking()
         self.inbox_task_ = n.get_loop().create_task(self.listen_on_inbox())
 
 
