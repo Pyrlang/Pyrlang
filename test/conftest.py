@@ -42,7 +42,7 @@ from pyrlang.process import Process
 
 # The workspace root holds tools/otp-matrix.sh; this repository is one level down.
 MATRIX_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "otp-matrix.sh"
-# Erlang modules the tests' nodes load: py_eval, py_interop.
+# Erlang modules the tests' nodes load (py_eval, py_interop, ...).
 ERL_SOURCES = sorted((Path(__file__).parent / "erl").glob("*.erl"))
 
 # Cookie shared by every node of a test.
@@ -393,6 +393,19 @@ class Mailbox(Process):
 
     def handle_one_inbox_message(self, msg: Any) -> None:
         self.messages_.put_nowait(msg)
+
+
+# Registered as `echo`: answers {From, Term} with {echo, Term}.
+class Echo(Process):
+    def __init__(self) -> None:
+        super().__init__(passive=True)
+        self.get_node().register_name(self, Atom("echo"))
+
+    def handle_one_inbox_message(self, msg: Any) -> None:
+        sender, term = msg
+        self.get_node().send_nowait(
+            sender=self.pid_, receiver=sender, message=(Atom("echo"), term)
+        )
 
 
 # Erlang: the next trapped exit as {Pid, Reason}, or `none` after a moment.

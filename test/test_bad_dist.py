@@ -11,11 +11,22 @@ import asyncio
 from typing import Any
 
 import pytest
-from conftest import TIMEOUT, Mailbox
-from raw_peer import FakeNode, RawPeer
+from conftest import TIMEOUT, Mailbox, started_node
+from raw_peer import (
+    HEADER_FLAGS,
+    PEER_FLAGS,
+    FakeNode,
+    RawPeer,
+    atom_refs,
+    bare,
+    dist_header,
+    frag_cont,
+    frag_header,
+)
 from term import Atom, Pid, Reference, codec
 from term.list import ImproperList
 
+from pyrlang.dist_proto import flags
 from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.node import Node
 
@@ -130,8 +141,8 @@ _GOOD = b"p" + _t((6, PID, Atom(""), Atom("box")))
 
 # name -> the whole packet; every one must close.
 BAD_PACKETS: dict[str, bytes] = {
-    # Unknown packet types (131 68 would be a distribution header, which
-    # needs a flag this node does not advertise)
+    # Unknown packet types (131 68 is a distribution header, which this
+    # peer did not negotiate: it advertised neither flag)
     "type_x": b"x" + _GOOD[1:],
     "type_dist_header": b"\x83\x44\x00" + _GOOD[1:],
     "type_nul": b"\x00",
@@ -175,12 +186,12 @@ class Scene:
         self.peers: list[RawPeer] = []
         self.bystander_name = FakeNode().name
 
-    async def connect(self, name: str) -> RawPeer:
+    async def connect(self, name: str, peer_flags: int = PEER_FLAGS) -> RawPeer:
         found = await EPMDClient.query_node(self.node.node_name_, self.epmd_port)
         assert found is not None
         peer = await RawPeer.connect(found[1])
         self.peers.append(peer)
-        await peer.handshake_as_initiator(name)
+        await peer.handshake_as_initiator(name, peer_flags=peer_flags)
         return peer
 
     async def works(self, peer: RawPeer, name: str, token: int) -> None:
@@ -230,6 +241,143 @@ async def test_bad_packet(scene: Scene, case: str) -> None:
     offender = await scene.connect(FakeNode().name)
     offender.send(BAD_PACKETS[case], 4)
     await scene.after_bad_packet(offender, bystander)
+
+
+# What follows a distribution header: a control message and a message,
+# each without the 131 byte.
+_CONTROL = bare((6, PID, Atom(""), Atom("box")))
+_HELLO = bare(Atom("hello"))
+
+# name -> the packets of a peer that negotiated distribution headers and
+# fragments; the node must close the connection.
+BAD_HEADER_PACKETS: dict[str, list[bytes]] = {
+    # Not a distribution header
+    "pass_through_packet": [_GOOD + _t(1)],
+    "no_version_magic": [b"\x44\x00" + _CONTROL + _HELLO],
+    "unknown_header_type": [b"\x83\x47" + _CONTROL + _HELLO],
+    "only_version_magic": [b"\x83"],
+    # A header that ends early or holds a bad atom
+    "header_without_count": [b"\x83\x44"],
+    "flags_cut": [b"\x83\x44\x03\x88"],
+    "references_cut": [b"\x83\x44\x01\x08"],
+    "atom_length_cut": [b"\x83\x44\x01\x08\x00"],
+    "atom_text_cut": [b"\x83\x44\x01\x08\x00\x05ab"],
+    "atom_not_utf8": [b"\x83\x44\x01\x08\x00\x02\xff\xfe" + _CONTROL + _HELLO],
+    "atom_of_256_characters": [
+        b"\x83\x44" + atom_refs([(0, "a" * 256)], long_atoms=True) + _CONTROL + _HELLO
+    ],
+    "entry_never_set": [dist_header([(77, None)]) + _CONTROL + _HELLO],
+    # Terms that do not fit their header
+    "reference_beyond_header": [dist_header([(0, "a")]) + _CONTROL + b"\x52\x01"],
+    "reference_without_any": [dist_header() + _CONTROL + b"\x52\x00"],
+    "terms_with_version_byte": [
+        dist_header() + _t((6, PID, Atom(""), Atom("box"))) + _t(1)
+    ],
+    "control_cut": [dist_header() + _CONTROL[:-3]],
+    "message_then_more": [dist_header() + _CONTROL + _HELLO + _HELLO],
+    # From distribution_SUITE:bad_dist_fragments
+    "fragment_not_started": [frag_cont(9, 1) + _HELLO],
+    "fragment_skipped": [
+        frag_header(9, 3) + _CONTROL + _HELLO[:2],
+        frag_cont(9, 1) + _HELLO[2:],
+    ],
+    "sequence_started_twice": [
+        frag_header(9, 3) + _CONTROL + _HELLO[:2],
+        frag_header(9, 3) + _CONTROL + _HELLO[:2],
+    ],
+    "fragment_broken_control": [
+        frag_header(9, 1) + bare((2, Atom(""), LOCAL, Atom("broken"))) + _HELLO
+    ],
+    "fragment_exit_bad_payload": [frag_header(9, 1) + bare((24, PID, LOCAL)) + b"\x83"],
+    "fragment_exit2_bad_payload": [
+        frag_header(9, 1) + bare((26, PID, LOCAL)) + b"\x84"
+    ],
+    "fragment_down_bad_payload": [
+        frag_header(9, 1) + bare((28, PID, LOCAL, REF)) + b"\x85"
+    ],
+    # Fragment ids count down to 1
+    "fragment_id_zero": [frag_header(9, 0) + _CONTROL + _HELLO],
+    "continuation_id_zero": [frag_header(9, 2) + _CONTROL, frag_cont(9, 0) + _HELLO],
+    "fragment_id_repeated": [frag_header(9, 2) + _CONTROL, frag_cont(9, 2) + _HELLO],
+    "fragment_header_cut": [b"\x83\x45\x00\x00"],
+    "continuation_header_cut": [b"\x83\x46" + bytes(15)],
+    "last_fragment_without_rest": [
+        frag_header(9, 2) + _CONTROL + _HELLO[:2],
+        frag_cont(9, 1),
+    ],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", sorted(BAD_HEADER_PACKETS))
+async def test_bad_header_packet(scene: Scene, case: str) -> None:
+    bystander = await scene.connect(scene.bystander_name)
+    offender = await scene.connect(FakeNode().name, HEADER_FLAGS)
+    for packet in BAD_HEADER_PACKETS[case]:
+        offender.send(packet, 4)
+    await scene.after_bad_packet(offender, bystander)
+
+
+@pytest.mark.asyncio
+async def test_fragment_without_the_flag(scene: Scene) -> None:
+    """A fragment from a peer that did not advertise DFLAG_FRAGMENTS."""
+    bystander = await scene.connect(scene.bystander_name)
+    header_only = PEER_FLAGS | flags.DFLAG_DIST_HDR_ATOM_CACHE
+    offender = await scene.connect(FakeNode().name, header_only)
+    # A plain header is what this peer may send.
+    offender.send(dist_header() + _CONTROL + bare(5), 4)
+    assert await asyncio.wait_for(scene.box.messages_.get(), TIMEOUT) == 5
+    offender.send(frag_header(9, 1) + _CONTROL + _HELLO, 4)
+    await scene.after_bad_packet(offender, bystander)
+
+
+@pytest.mark.asyncio
+async def test_peer_closes_inside_a_fragmented_message(scene: Scene) -> None:
+    # From distribution_SUITE:bad_dist_fragments ({hdr, 3, ...}, close)
+    bystander = await scene.connect(scene.bystander_name)
+    name = FakeNode().name
+    offender = await scene.connect(name, HEADER_FLAGS)
+    offender.send(frag_header(9, 3) + _CONTROL + _HELLO[:2], 4)
+    offender.close()
+    await scene.works(bystander, scene.bystander_name, 1)
+    assert scene.box.messages_.empty()
+    # The same node name connects again and may reuse the sequence id.
+    again = await scene.connect(name, HEADER_FLAGS)
+    again.send(frag_header(9, 2) + _CONTROL + _HELLO[:2], 4)
+    again.send(frag_cont(9, 1) + _HELLO[2:], 4)
+    assert await asyncio.wait_for(scene.box.messages_.get(), TIMEOUT) == Atom("hello")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flood", ["one_large_message", "many_started_messages"])
+async def test_unfinished_fragments_are_limited(epmd_port: int, flood: str) -> None:
+    """A peer whose unfinished fragmented messages exceed
+    ``Node(max_fragmented_size=...)`` is disconnected; others are not."""
+    async with started_node(epmd_port, max_fragmented_size=20000) as node:
+        s = Scene(node, epmd_port)
+        try:
+            bystander = await s.connect(s.bystander_name, HEADER_FLAGS)
+            # Within the limit: a 15 kB message in two fragments arrives.
+            ok = bare(b"x" * 15000)
+            bystander.send(frag_header(1, 2) + _CONTROL + ok[:8000], 4)
+            bystander.send(frag_cont(1, 1) + ok[8000:], 4)
+            assert (
+                await asyncio.wait_for(s.box.messages_.get(), TIMEOUT) == b"x" * 15000
+            )
+            offender = await s.connect(FakeNode().name, HEADER_FLAGS)
+            if flood == "one_large_message":
+                offender.send(frag_header(1, 1000) + _CONTROL + bytes(8000), 4)
+                for fragment in (999, 998):
+                    offender.send(frag_cont(1, fragment) + bytes(8000), 4)
+            else:
+                for sequence in range(200):
+                    offender.send(frag_header(sequence, 2) + _CONTROL, 4)
+            assert await offender.closed_by_node()
+            assert s.box.messages_.empty()
+            bystander.send(dist_header() + _CONTROL + bare(1), 4)
+            assert await asyncio.wait_for(s.box.messages_.get(), TIMEOUT) == 1
+        finally:
+            s.close()
 
 
 # Valid control messages this node does not act on: dropped, connection kept.

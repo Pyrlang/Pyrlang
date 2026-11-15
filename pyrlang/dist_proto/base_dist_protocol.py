@@ -24,11 +24,13 @@ from term.atom import Atom
 from term.pid import Pid
 from term.reference import Reference
 
-from pyrlang.dist_proto import control, handshake
+from pyrlang.dist_proto import control, dist_header, handshake
 from pyrlang.dist_proto.flags import (
     DFLAG_ALIAS,
     DFLAG_ALTACT_SIG,
+    DFLAG_DIST_HDR_ATOM_CACHE,
     DFLAG_EXIT_PAYLOAD,
+    DFLAG_FRAGMENTS,
     DFLAG_SEND_SENDER,
 )
 from pyrlang.errors import DistributionError
@@ -161,10 +163,24 @@ class BaseDistProtocol(asyncio.Protocol):
         self.silent_ticks_ = 0
         """ Ticks in a row during which the peer sent nothing. """
 
+        self.incoming_ = dist_header.Incoming(headers=False, fragments=False)
+        """ The peer's atom cache and unfinished fragmented messages;
+            replaced when the handshake has settled the flags. """
+
+        self.send_headers_ = False
+        """ Packets start with a distribution header instead of 'p'. """
+
+        self.send_fragments_ = False
+        """ Large payloads are sent in fragments. """
+
+        self.sequence_counter_ = 0
+        """ Sequence id of the last message sent (used if it is fragmented). """
+
     def destroy(self) -> None:
         """Close the connection; safe to call more than once."""
         self.state_ = self.DISCONNECTED
         self.unconsumed_data_ = b""
+        self.incoming_.clear()
         if self.tick_timer_ is not None:
             self.tick_timer_.cancel()
             self.tick_timer_ = None
@@ -539,12 +555,18 @@ class BaseDistProtocol(asyncio.Protocol):
         exit reason; None is the atom ``undefined``, a payload like any other)
         and send them over the connection
         """
-        if msg is _NO_PAYLOAD:
-            packet = b"p" + codec.term_to_binary(ctrl)
-        else:
-            packet = b"p" + codec.term_to_binary(ctrl) + codec.term_to_binary(msg)
-
-        self._send_packet4(packet)
+        payload = None if msg is _NO_PAYLOAD else codec.term_to_binary_2(msg)
+        # All fragments of a message are written before anything else, so an
+        # id that differs from the previous one identifies the sequence.
+        self.sequence_counter_ = (self.sequence_counter_ + 1) & 0xFFFFFFFFFFFFFFFF
+        for packet in dist_header.encode_packets(
+            codec.term_to_binary_2(ctrl),
+            payload,
+            self.send_headers_,
+            self.send_fragments_,
+            self.sequence_counter_,
+        ):
+            self._send_packet4(packet)
 
     @staticmethod
     def make_digest(challenge: int, cookie: str) -> bytes:
@@ -566,10 +588,16 @@ class BaseDistProtocol(asyncio.Protocol):
         if data == b"":
             return b""  # this was a keepalive
 
-        # A packet is one control message and at most one message. Anything
-        # malformed raises DistributionError, which closes this connection
-        # (see data_received).
-        control_term, payload = control.split_packet(data, _decode_options)
+        # A packet, or the fragments of one message put together, is one
+        # control message and at most one message. Anything malformed raises
+        # DistributionError, which closes this connection (see data_received).
+        message = self.incoming_.packet(data)
+        if message is None:
+            return b""  # a fragment; its message is not complete yet
+        atoms = message.atoms
+        control_term, payload = control.split_message(
+            message.data, atoms, _decode_options
+        )
         if not control.check_control(control_term, payload is not None):
             LOG.warning(
                 "Dropped %s from %s: not supported",
@@ -579,7 +607,7 @@ class BaseDistProtocol(asyncio.Protocol):
             return b""
         msg_term = None
         if payload is not None:
-            msg_term = control.decode_payload(payload, _decode_options)
+            msg_term = control.decode_payload(payload, atoms, _decode_options)
 
         task = asyncio.get_running_loop().create_task(
             self.on_passthrough_message(control_term, msg_term)
@@ -600,6 +628,18 @@ class BaseDistProtocol(asyncio.Protocol):
             LOG.info("Replacing the old connection to %s", self.peer_name_)
             old.destroy()
             n.on_dist_node_down(self.peer_name_)
+        # What both nodes advertised decides the framing, as in OTP: with
+        # either flag every packet has a distribution header.
+        common = self.peer_flags_ & n.node_opts_.dflags_
+        self.send_headers_ = bool(
+            common & (DFLAG_DIST_HDR_ATOM_CACHE | DFLAG_FRAGMENTS)
+        )
+        self.send_fragments_ = bool(common & DFLAG_FRAGMENTS)
+        self.incoming_ = dist_header.Incoming(
+            headers=self.send_headers_,
+            fragments=self.send_fragments_,
+            max_fragmented_size=n.node_opts_.max_fragmented_size_,
+        )
         n.register_dist_node(self.peer_name_, self)
         self._start_ticking()
         self.inbox_task_ = n.get_loop().create_task(self.listen_on_inbox())

@@ -221,3 +221,52 @@ class FakeNode:
             self.epmd_.close()
         while not self.connections_.empty():
             self.connections_.get_nowait().close()
+
+
+# Flags of a peer that sends distribution headers and fragments.
+HEADER_FLAGS = PEER_FLAGS | flags.DFLAG_DIST_HDR_ATOM_CACHE | flags.DFLAG_FRAGMENTS
+
+
+def bare(term: object) -> bytes:
+    """A term as it stands after a distribution header: no 131 byte."""
+    return codec.term_to_binary(term)[1:]
+
+
+def atom_refs(refs: list[tuple[int, str | None]], long_atoms: bool = False) -> bytes:
+    """``NumberOfAtomCacheRefs, Flags, AtomCacheRefs`` of a distribution
+    header. Each reference is ``(slot, text)``: the cache entry ``slot``
+    (``SegmentIndex * 256 + InternalSegmentIndex``) is set to ``text``, or
+    with ``None`` the entry set earlier is used."""
+    if not refs:
+        return b"\x00"
+    nibbles = [(slot >> 8) | (0 if text is None else 8) for slot, text in refs]
+    nibbles.append(1 if long_atoms else 0)
+    if len(nibbles) % 2:
+        nibbles.append(0)
+    out = bytes([len(refs)]) + bytes(
+        nibbles[i] | (nibbles[i + 1] << 4) for i in range(0, len(nibbles), 2)
+    )
+    for slot, text in refs:
+        out += bytes([slot & 0xFF])
+        if text is not None:
+            raw = text.encode("utf-8")
+            out += len(raw).to_bytes(2 if long_atoms else 1, "big") + raw
+    return out
+
+
+def dist_header(refs: list[tuple[int, str | None]] | None = None) -> bytes:
+    """``131, 68`` and the atom cache references: a whole message follows."""
+    return b"\x83\x44" + atom_refs(refs or [])
+
+
+def frag_header(
+    sequence: int, fragment: int, refs: list[tuple[int, str | None]] | None = None
+) -> bytes:
+    """``131, 69, SequenceId:64, FragmentId:64`` and the atom cache
+    references: the first fragment of a message follows."""
+    return b"\x83\x45" + struct.pack(">QQ", sequence, fragment) + atom_refs(refs or [])
+
+
+def frag_cont(sequence: int, fragment: int) -> bytes:
+    """``131, 70, SequenceId:64, FragmentId:64``: a further fragment follows."""
+    return b"\x83\x46" + struct.pack(">QQ", sequence, fragment)

@@ -107,6 +107,14 @@ Unreleased
     lets Erlang's `spawn/4`, `spawn_link/4`, `spawn_monitor/4`, `spawn_opt/5`
     and `spawn_request/5` start a Python `Process`.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
+*   `DFLAG_DIST_HDR_ATOM_CACHE` and `DFLAG_FRAGMENTS` are advertised:
+    peers send distribution headers with their atom cache and split large
+    messages into fragments, so a small message is not held up behind a
+    large one; Pyrlang sends payloads above 64 kB in fragments. New
+    `Node(max_fragmented_size=...)` (default 256 MiB) limits the unfinished
+    fragmented messages held per connection. Needs pyrlang-term with the
+    `atom_cache` decode option. `pyrlang.dist_proto.control.split_packet`
+    became `split_message`.
 *   `DFLAG_NATIVE_RECORDS` is advertised: native records of OTP 29 arrive
     as `term.Record` and can be sent back.
 

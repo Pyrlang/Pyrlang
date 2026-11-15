@@ -49,11 +49,10 @@ gone.
 - **Simultaneous connect compares node names as Python strings,** OTP as
   atoms. Same order for ASCII names (all OTP can create); unverified
   beyond that.
-- **Not every optional flag is advertised.**
-  Besides them `DEFAULT_DFLAGS` has `DFLAG_SEND_SENDER` and
-  `DFLAG_EXIT_PAYLOAD`, `DFLAG_ALIAS`, `DFLAG_ALTACT_SIG`, `DFLAG_SPAWN`
-  and `DFLAG_NATIVE_RECORDS`, but no `DFLAG_FRAGMENTS` or
-  `DFLAG_DIST_HDR_ATOM_CACHE`; they come with plan step PYRL-17.
+- **Not every optional flag is advertised.** `DEFAULT_DFLAGS` lacks
+  `DFLAG_BIG_SEQTRACE_LABELS` and `DFLAG_UNICODE_IO` (trace tokens and I/O
+  are not handled) and `DFLAG_NAME_ME` (dynamic node names, plan step
+  PYRL-19); OTP sets all three.
 
 ## Connected nodes
 
@@ -73,6 +72,24 @@ gone.
   (`bad_dist_ext_size`); Pyrlang decodes every packet on arrival. Example:
   a `REG_SEND` whose message is cut → the connection is closed, linked
   processes get `noconnection`.
+
+- **Pyrlang sends no atom cache references.** Its distribution headers
+  are `131, 68, 0` (or `131, 69, Seq, Frag, 0`) and every atom is written
+  out in full; OTP caches atoms it sends often. What the peer caches is
+  honoured.
+- **The fragments of a message are sent one after the other.** OTP lets
+  other messages go between the fragments of a large one; nothing
+  overtakes a large message that Pyrlang sends. The sequence id is a
+  counter per connection, not the sender's pid.
+- **Unfinished fragmented messages are limited.** A peer whose incomplete
+  fragmented messages on one connection exceed
+  `Node(max_fragmented_size=...)` (256 MiB) is disconnected. OTP has no
+  limit. Example: fragments `1000, 999, 998` of 8 kB each with a limit of
+  20 kB → the connection is closed.
+- **Framing follows the flags both nodes advertised,** like OTP: with
+  `DFLAG_DIST_HDR_ATOM_CACHE` or `DFLAG_FRAGMENTS` in common every packet
+  must start with a distribution header and a pass-through packet (`'p'`)
+  closes the connection; without, the reverse.
 
 - **Tick intensity is fixed at 4 and the tick time is set per node only.**
   OTP has `net_tickintensity` (4..1000) and can change the tick time of a

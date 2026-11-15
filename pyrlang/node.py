@@ -91,6 +91,7 @@ class Node:
         cookie: str,
         hidden: bool = False,
         net_ticktime: float = 60,
+        max_fragmented_size: int = 256 * 1024 * 1024,
     ) -> None:
         """Sets up the new node, initiating EPMD connection as necessary
         :param node_name: str
@@ -101,9 +102,14 @@ class Node:
             (default 60 there too): an idle connection is ticked every quarter
             of it, and a node silent for that long is considered down. Use
             the value the Erlang nodes use.
+        :param max_fragmented_size: bytes; large messages arrive in
+            fragments, and a peer whose unfinished messages on one connection
+            exceed this many bytes is disconnected (default 256 MiB)
         """
         if not net_ticktime > 0:
             raise BadArgError("net_ticktime must be positive")
+        if not max_fragmented_size > 0:
+            raise BadArgError("max_fragmented_size must be positive")
         self.node_name_: str = node_name
         """ Node name as seen on the network. Use full node names here:
             ``name@hostname`` """
@@ -143,7 +149,11 @@ class Node:
 
         self.is_exiting_ = False
 
-        self.node_opts_ = DistributionFlags(cookie=cookie, net_ticktime=net_ticktime)
+        self.node_opts_ = DistributionFlags(
+            cookie=cookie,
+            net_ticktime=net_ticktime,
+            max_fragmented_size=max_fragmented_size,
+        )
         """ Distribution options object with feature support flags packed into 
             an integer. The remote node will receive these flags to know what
             features we can support.

@@ -12,14 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Packets of an established connection, as pure functions over ``bytes``:
-splitting a pass-through packet into control message and payload, and
+"""Messages of an established connection, as pure functions over ``bytes``:
+splitting a packet's content into control message and payload, and
 checking the control message's shape ("Protocol between Connected Nodes" in
 ``erl_dist_protocol``). A peer's bytes are untrusted: everything wrong
 raises :py:class:`~pyrlang.errors.DistributionError`, and the caller closes
 that connection.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -226,31 +227,51 @@ NOT_HANDLED: dict[int, str] = {
 }
 
 
-def split_packet(
-    data: bytes, options: Callable[[], dict[str, Any]]
-) -> tuple[Any, Optional[bytes]]:
-    """Split a pass-through packet (``'p'``, control message, optional
-    payload) into the decoded control term and the payload's bytes.
+def _decode_term(
+    data: bytes,
+    atoms: Optional[Sequence[str]],
+    options: Callable[[], dict[str, Any]],
+) -> tuple[Any, bytes]:
+    """One term of a packet and the bytes after it. With ``atoms`` (the
+    packet had a distribution header) the term has no 131 byte and its
+    ATOM_CACHE_REFs index ``atoms``."""
+    opts = options()
+    if atoms is None:
+        return codec.binary_to_term(data, opts)
+    opts["atom_cache"] = atoms
+    return codec.binary_to_term_2(data, opts)
 
-    :param data: the packet without its 4-byte length
+
+def split_message(
+    data: bytes,
+    atoms: Optional[Sequence[str]],
+    options: Callable[[], dict[str, Any]],
+) -> tuple[Any, Optional[bytes]]:
+    """Split a control message with its optional payload into the decoded
+    control term and the payload's bytes.
+
+    :param data: a packet's content after ``'p'`` or after its distribution
+        header (:py:class:`pyrlang.dist_proto.dist_header.Message`)
+    :param atoms: the atoms of the distribution header; None for
+        pass-through
     :param options: gives a new decode options dict per call
     :return: control term, and the encoded payload or None if there is none
     """
-    if data[:1] != b"p":
-        raise DistributionError(
-            "Packet type %r is not supported (only pass-through 'p')" % data[:1]
-        )
     try:
-        control, tail = codec.binary_to_term(data[1:], options())
+        control, tail = _decode_term(data, atoms, options)
     except codec.PyCodecError as e:
         raise DistributionError("Undecodable control message: %s" % e) from e
     return control, (tail if tail else None)
 
 
-def decode_payload(payload: bytes, options: Callable[[], dict[str, Any]]) -> Any:
+def decode_payload(
+    payload: bytes,
+    atoms: Optional[Sequence[str]],
+    options: Callable[[], dict[str, Any]],
+) -> Any:
     """The message that follows a control message; nothing may follow it."""
     try:
-        message, tail = codec.binary_to_term(payload, options())
+        message, tail = _decode_term(payload, atoms, options)
     except codec.PyCodecError as e:
         raise DistributionError("Undecodable message: %s" % e) from e
     if tail:
@@ -414,7 +435,7 @@ __all__ = [
     "NOT_HANDLED",
     "plain_form",
     "without_token",
-    "split_packet",
+    "split_message",
     "decode_payload",
     "check_control",
 ]

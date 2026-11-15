@@ -168,6 +168,8 @@ DEFAULT_DFLAGS = (
     | DFLAG_ALTACT_SIG
     | DFLAG_SPAWN
     | DFLAG_NATIVE_RECORDS
+    | DFLAG_DIST_HDR_ATOM_CACHE
+    | DFLAG_FRAGMENTS
 )
 """ Default flags value represents current Pyrlang library features
     as a combination of feature bits.
@@ -214,10 +216,17 @@ class DistributionFlags:
     """
 
     def __init__(
-        self, cookie: str, dflags: int = DEFAULT_DFLAGS, net_ticktime: float = 60
+        self,
+        cookie: str,
+        dflags: int = DEFAULT_DFLAGS,
+        net_ticktime: float = 60,
+        max_fragmented_size: int = 256 * 1024 * 1024,
     ) -> None:
         self.dflags_ = dflags
         self.cookie_ = cookie
+        self.max_fragmented_size_ = max_fragmented_size
+        """ Most bytes of unfinished fragmented messages held per connection;
+            a peer that exceeds it is disconnected. """
         self.network_tick_time_ = net_ticktime
         """ Seconds; OTP's kernel parameter net_ticktime. A tick is sent every
             quarter of it on an idle connection, and a peer silent for this

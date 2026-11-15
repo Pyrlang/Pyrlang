@@ -11,26 +11,13 @@ import asyncio
 from typing import Any
 
 import pytest
-from conftest import TIMEOUT, ErlNode, Mailbox, Pair, eventually
+from conftest import TIMEOUT, Echo, ErlNode, Mailbox, Pair, eventually
 from term import Atom
 
 from pyrlang.node import Node
 from pyrlang.process import Process
 
 pytestmark = pytest.mark.erlang
-
-
-# Answers {From, Term} with {echo, Term}.
-class Echo(Process):
-    def __init__(self) -> None:
-        super().__init__(passive=True)
-        self.get_node().register_name(self, Atom("echo"))
-
-    def handle_one_inbox_message(self, msg: Any) -> None:
-        sender, term = msg
-        self.get_node().send_nowait(
-            sender=self.pid_, receiver=sender, message=(Atom("echo"), term)
-        )
 
 
 async def _echo_equal(erl_node: ErlNode, py_node: Node, term_expr: str) -> str:
