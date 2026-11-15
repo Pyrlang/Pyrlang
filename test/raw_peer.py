@@ -100,11 +100,16 @@ class RawPeer:
         return peer_flags, challenge, creation, packet[19:].decode("latin-1")
 
     async def handshake_as_initiator(
-        self, name: str, cookie: str = COOKIE, name_tail: bytes = b""
+        self,
+        name: str,
+        cookie: str = COOKIE,
+        name_tail: bytes = b"",
+        peer_flags: int = PEER_FLAGS,
     ) -> tuple[int, int, str]:
         """Play ``pending_up_md5`` up to the ack; the node's flags, creation
-        and name. ``name_tail`` is appended after the Name field."""
-        self.send(name_packet(name) + name_tail)
+        and name. ``name_tail`` is appended after the Name field;
+        ``peer_flags`` are the flags this peer advertises."""
+        self.send(name_packet(name, peer_flags) + name_tail)
         assert await self.recv() == b"sok"
         return await self.answer_challenge(cookie)
 

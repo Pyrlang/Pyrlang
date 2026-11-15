@@ -216,11 +216,20 @@ class Process:
         LOG.error("%s: Unhandled msg %s" % (self.pid_, msg))
         pass
 
-    def deliver_message(self, msg: Any) -> None:
+    def handle_message_from(self, sender: Optional[Pid], msg: Any) -> None:
+        """Override this instead of ``handle_one_inbox_message`` to also learn
+        who sent the message: the sender's pid, or None if it is not known
+        (a sender that gave none; a remote sender when the message came as
+        SEND, which carries no sender). Called for ``passive`` processes
+        only; a process with an inbox gets messages without their senders.
+        """
+        self.handle_one_inbox_message(msg)
+
+    def deliver_message(self, msg: Any, sender: Optional[Pid] = None) -> None:
         """Places message into the inbox, or delivers it immediately to a
         handler (if process is ``passive``)."""
         if self.passive_:
-            self.handle_one_inbox_message(msg)
+            self.handle_message_from(sender, msg)
         else:
             self.inbox_.put_nowait(msg)
 

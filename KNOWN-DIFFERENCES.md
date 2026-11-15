@@ -57,11 +57,17 @@ gone.
 
 ## Connected nodes
 
-- **Messages sent with a trace token are dropped.** `SEND_TT` (12),
-  `REG_SEND_TT` (16) and the exit `_TT` variants are logged and ignored,
-  message included; OTP delivers them. Example: a process with a
-  `seq_trace` token sends to a Python process → nothing arrives (plan step
-  PYRL-11). `GROUP_LEADER` (7) is ignored too.
+- **Trace tokens stop at Pyrlang.** The `_TT` forms of send and exit are
+  handled like their plain forms and the token is dropped: nothing a
+  Python process sends in response carries it, and no trace events are
+  produced. Example: a process with a `seq_trace` token sends to a Python
+  process → the message arrives, the reply is untraced.
+- **`GROUP_LEADER` (7) is ignored** (logged). Python processes have no
+  group leader.
+- **Only passive processes can learn a message's sender.**
+  `Process.handle_message_from(sender, msg)` gets the pid from `REG_SEND`
+  and `SEND_SENDER`; a process that reads its inbox with `receive` gets
+  messages only. Erlang processes cannot see the sender at all.
 - **A malformed packet always closes the connection at once.** OTP notices
   some bad messages only when the receiving process looks at them
   (`bad_dist_ext_size`); Pyrlang decodes every packet on arrival. Example:

@@ -82,6 +82,11 @@ Unreleased
     Erlang nodes with a tick time under a minute dropped Pyrlang), and a
     node silent for 1.0 to 1.25 tick times is considered down (it was a
     fixed 30 to 50 s). Timers of a closed connection are cancelled.
+*   `DFLAG_SEND_SENDER` is advertised: OTP sends `SEND_SENDER`, and Pyrlang
+    sends it to peers that have the flag. Messages and exit signals from a
+    process with a `seq_trace` token (the `_TT` control messages) used to be
+    dropped; they are delivered now (the token is not passed on). New
+    `Process.handle_message_from(sender, msg)` for passive processes.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
 
 0.7 (2018-09-11)

@@ -40,6 +40,12 @@ EXIT2 = 8
 MONITOR_P = 19
 DEMONITOR_P = 20
 MONITOR_P_EXIT = 21
+SEND_TT = 12  # the _TT forms carry a seq_trace token
+EXIT_TT = 13
+REG_SEND_TT = 16
+EXIT2_TT = 18
+SEND_SENDER = 22  # OTP 21 (DFLAG_SEND_SENDER): SEND with the sender's pid
+SEND_SENDER_TT = 23
 UNLINK_ID = 35  # OTP 23.3, mandatory since OTP 26 (DFLAG_UNLINK_ID)
 UNLINK_ID_ACK = 36
 
@@ -90,22 +96,22 @@ _SHAPES: dict[int, _Shape] = {
     MONITOR_P: _Shape("MONITOR_P", (_pid, _pid_or_name, _ref)),
     DEMONITOR_P: _Shape("DEMONITOR_P", (_pid, _pid_or_name, _ref)),
     MONITOR_P_EXIT: _Shape("MONITOR_P_EXIT", (_pid_or_name, _pid, _ref, _any)),
+    SEND_TT: _Shape("SEND_TT", (_any, _pid, _any), payload=True),
+    EXIT_TT: _Shape("EXIT_TT", (_pid, _pid, _any, _any)),
+    REG_SEND_TT: _Shape("REG_SEND_TT", (_pid, _any, _atom, _any), payload=True),
+    EXIT2_TT: _Shape("EXIT2_TT", (_pid, _pid, _any, _any)),
+    SEND_SENDER: _Shape("SEND_SENDER", (_pid, _pid), payload=True),
+    SEND_SENDER_TT: _Shape("SEND_SENDER_TT", (_pid, _pid, _any), payload=True),
     UNLINK_ID: _Shape("UNLINK_ID", (_unlink_id, _pid, _pid)),
     UNLINK_ID_ACK: _Shape("UNLINK_ID_ACK", (_unlink_id, _pid, _pid)),
 }
 
 # Control messages of the protocol that this node does not act on: a peer
-# may send them without us having asked (trace tokens, group leaders) or
-# they belong to flags we do not advertise. They are logged and dropped.
+# may send them without us having asked (group leaders) or they belong to
+# flags we do not advertise. They are logged and dropped.
 NOT_HANDLED: dict[int, str] = {
     5: "NODE_LINK",
     7: "GROUP_LEADER",
-    12: "SEND_TT",
-    13: "EXIT_TT",
-    16: "REG_SEND_TT",
-    18: "EXIT2_TT",
-    22: "SEND_SENDER",
-    23: "SEND_SENDER_TT",
     24: "PAYLOAD_EXIT",
     25: "PAYLOAD_EXIT_TT",
     26: "PAYLOAD_EXIT2",
@@ -153,6 +159,24 @@ def decode_payload(payload: bytes, options: Callable[[], dict[str, Any]]) -> Any
     return message
 
 
+def without_token(control: tuple[Any, ...]) -> tuple[Any, ...]:
+    """The token-free form of a checked control message: this node does not
+    take part in sequential tracing, so the token of a ``_TT`` message is
+    dropped and the message handled as its plain counterpart."""
+    number = control[0]
+    if number == SEND_TT:  # {12, Unused, ToPid, Token}
+        return (SEND, control[1], control[2])
+    if number == EXIT_TT:  # {13, FromPid, ToPid, Token, Reason}
+        return (EXIT, control[1], control[2], control[4])
+    if number == REG_SEND_TT:  # {16, FromPid, Unused, ToName, Token}
+        return (REG_SEND, control[1], control[2], control[3])
+    if number == EXIT2_TT:  # {18, FromPid, ToPid, Token, Reason}
+        return (EXIT2, control[1], control[2], control[4])
+    if number == SEND_SENDER_TT:  # {23, FromPid, ToPid, Token}
+        return (SEND_SENDER, control[1], control[2])
+    return control
+
+
 def check_control(control: Any, has_payload: bool) -> bool:
     """Check a control message's number, arity, element types and whether
     it may or must carry a payload.
@@ -198,9 +222,16 @@ __all__ = [
     "MONITOR_P",
     "DEMONITOR_P",
     "MONITOR_P_EXIT",
+    "SEND_TT",
+    "EXIT_TT",
+    "REG_SEND_TT",
+    "EXIT2_TT",
+    "SEND_SENDER",
+    "SEND_SENDER_TT",
     "UNLINK_ID",
     "UNLINK_ID_ACK",
     "NOT_HANDLED",
+    "without_token",
     "split_packet",
     "decode_payload",
     "check_control",

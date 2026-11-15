@@ -287,7 +287,7 @@ class Node:
 
         elif isinstance(receiver, Pid):
             if receiver.is_local_to(self):
-                return self._send_local(receiver, message)
+                return self._send_local(receiver, message, sender)
             else:
                 return await self._send_remote(
                     sender=sender,
@@ -297,7 +297,7 @@ class Node:
                 )
 
         elif isinstance(receiver, Atom):
-            return self._send_local_registered(receiver, message)
+            return self._send_local_registered(receiver, message, sender)
 
         raise NodeException("Don't know how to send to %s" % receiver)
 
@@ -339,11 +339,14 @@ class Node:
 
         self.dist_nodes_.pop(addr)
 
-    def _send_local_registered(self, receiver: Atom, message: Any) -> None:
+    def _send_local_registered(
+        self, receiver: Atom, message: Any, sender: Optional[Pid] = None
+    ) -> None:
         """Try find a named process by atom key, drop a message into its inbox_
 
         :param receiver: A name, atom, of the receiver process
         :param message: The message
+        :param sender: Who sends it, if known
         """
         if not isinstance(receiver, Atom):
             raise NodeException("_send_local_registered receiver must be an " "atom")
@@ -351,15 +354,18 @@ class Node:
         receiver_obj = self.where_is_process(receiver)
         if receiver_obj is not None:
             LOG.info(f"Send local reg={receiver} receiver={receiver_obj} msg={message}")
-            receiver_obj.deliver_message(msg=message)
+            receiver_obj.deliver_message(msg=message, sender=sender)
         else:
             LOG.warning(f"Send to unknown {receiver} ignored")
 
-    def _send_local(self, receiver: Pid, message: Any) -> None:
+    def _send_local(
+        self, receiver: Pid, message: Any, sender: Optional[Pid] = None
+    ) -> None:
         """Try find a process by pid and drop a message into its ``inbox_``.
 
         :param receiver:  Pid who will receive the message
         :param message:  The message
+        :param sender: Who sends it, if known
         """
         if not isinstance(receiver, Pid):
             raise NodeException("send's receiver must be a pid")
@@ -367,7 +373,7 @@ class Node:
         dst = self.where_is_process(receiver)
         if dst is not None:
             LOG.debug("Node._send_local: to {receiver} <- {message}")
-            dst.deliver_message(msg=message)
+            dst.deliver_message(msg=message, sender=sender)
         else:
             LOG.warning("Node._send_local: receiver {receiver} does not exist")
 

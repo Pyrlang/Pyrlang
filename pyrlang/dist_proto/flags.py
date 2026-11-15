@@ -162,6 +162,7 @@ DEFAULT_DFLAGS = (
     | DFLAG_UNLINK_ID
     | DFLAG_MANDATORY_25_DIGEST
     | DFLAG_V4_NC
+    | DFLAG_SEND_SENDER
 )
 """ Default flags value represents current Pyrlang library features
     as a combination of feature bits.

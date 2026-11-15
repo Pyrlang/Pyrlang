@@ -24,6 +24,7 @@ from term.atom import Atom
 from term.pid import Pid
 
 from pyrlang.dist_proto import control, handshake
+from pyrlang.dist_proto.flags import DFLAG_SEND_SENDER
 from pyrlang.errors import DistributionError
 from pyrlang.node_db import NodeDB
 
@@ -284,6 +285,7 @@ class BaseDistProtocol(asyncio.Protocol):
         """
         LOG.debug("Dist msg_t=%s; ctrl_t=%s", msg_term, control_term)
 
+        control_term = control.without_token(control_term)
         ctrl_msg_type = control_term[0]
 
         n = self.get_node()
@@ -295,6 +297,11 @@ class BaseDistProtocol(asyncio.Protocol):
 
         elif ctrl_msg_type == CONTROL_TERM_SEND:
             return await n.send(sender=None, receiver=control_term[2], message=msg_term)
+
+        elif ctrl_msg_type == CONTROL_TERM_SEND_SENDER:
+            return await n.send(
+                sender=control_term[1], receiver=control_term[2], message=msg_term
+            )
 
         elif ctrl_msg_type == CONTROL_TERM_LINK:
             _, from_pid, to_pid = control_term
@@ -451,9 +458,8 @@ class BaseDistProtocol(asyncio.Protocol):
 
         LOG.error("Unhandled message to InConnection %s", m)
 
-    @staticmethod
     def _control_term_send(
-        from_pid: Optional[Pid], dst: Union[Atom, Pid]
+        self, from_pid: Optional[Pid], dst: Union[Atom, Pid]
     ) -> tuple[Any, ...]:
         """Creates a control term for dist protocol.
 
@@ -462,8 +468,10 @@ class BaseDistProtocol(asyncio.Protocol):
         """
         if isinstance(dst, Atom):
             return CONTROL_TERM_REG_SEND, from_pid, Atom(""), dst
-        else:
-            return CONTROL_TERM_SEND, Atom(""), dst
+        if isinstance(from_pid, Pid) and self.peer_flags_ & DFLAG_SEND_SENDER:
+            # The peer understands SEND_SENDER, which tells it who sends.
+            return CONTROL_TERM_SEND_SENDER, from_pid, dst
+        return CONTROL_TERM_SEND, Atom(""), dst
 
     def _control_message(self, ctrl: tuple[Any, ...], msg: Any) -> None:
         """Pack a control message and a regular message (can be None) together
