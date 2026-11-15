@@ -159,6 +159,7 @@ DEFAULT_DFLAGS = (
     | DFLAG_DIST_MONITOR_NAME
     | DFLAG_DIST_MONITOR
     | DFLAG_HANDSHAKE_23
+    | DFLAG_UNLINK_ID
 )
 """ Default flags value represents current Pyrlang library features
     as a combination of feature bits.

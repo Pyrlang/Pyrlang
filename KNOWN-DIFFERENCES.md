@@ -49,7 +49,20 @@ gone.
 - **Simultaneous connect compares node names as Python strings,** OTP as
   atoms. Same order for ASCII names (all OTP can create); unverified
   beyond that.
-- **Mandatory flags are not sent yet.** `DFLAG_V4_NC`, `DFLAG_UNLINK_ID`
-  and `DFLAG_MANDATORY_25_DIGEST` are missing from the flags Pyrlang
-  advertises, so OTP 26–29 answer `not_allowed` ("cannot handle ["V4_NC",
-  "UNLINK_ID"]"); only OTP 25 connects. Fixed by plan step PYRL-08.
+- **`DFLAG_V4_NC` is not sent yet.** It and `DFLAG_MANDATORY_25_DIGEST`
+  are missing from the flags Pyrlang advertises, so OTP 26–29 answer
+  `not_allowed` ("cannot handle ["V4_NC"]"); only OTP 25 connects. Fixed by
+  plan step PYRL-08.
+
+## Links and exit signals
+
+- **No `trap_exit`.** A Python process with an active link always exits
+  with the reason of the exit signal (any reason but `normal`). Example: an
+  Erlang process linked to a `Process` does `exit(boom)` → the `Process`
+  exits with `boom`; it cannot receive `{'EXIT', Pid, boom}` instead.
+- **Monitors are not told about a lost connection.** OTP delivers `DOWN`
+  with reason `noconnection` for monitors over a connection that goes
+  down; Pyrlang does this for links only.
+- **The obsolete `UNLINK` signal (4) is ignored,** as the protocol says
+  for a node that advertises `DFLAG_UNLINK_ID`. OTP 25 (not 26+) would
+  still act on it. Example: `{4, From, To}` → logged, the link stays.

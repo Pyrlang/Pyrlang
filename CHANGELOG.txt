@@ -51,6 +51,15 @@ Unreleased
     a real creation. A node now has a random non-zero creation from the
     moment it is created (EPMD's value is no longer used). Pids vary in
     their `ID` field first, as OTP's do.
+*   The link protocol of OTP 23.3 (mandatory since OTP 26) is implemented
+    and `DFLAG_UNLINK_ID` is advertised: `Node.unlink` to a remote process
+    sends `UNLINK_ID` (it used to send nothing), incoming `UNLINK_ID` is
+    acknowledged, the old `UNLINK` signal is ignored. New `Process.links()`.
+*   Exit signals of links follow Erlang: a signal from a process that is not
+    (or no longer) linked is ignored, reason `normal` ends the link without
+    killing the linked process, and a process that exits normally still
+    tells its remote links. When a connection is lost, processes linked
+    over it exit with `noconnection`.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
 
 0.7 (2018-09-11)

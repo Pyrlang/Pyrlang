@@ -99,9 +99,11 @@ class Process:
         """ Who we monitor. NOTE: For simplicity multiple monitors of same 
             target are not implemented. """
 
-        self._links: Set[Pid] = set()
-        """ Bi-directional linked process pids. Each linked pid pair is unique
-            hence using a set to store them. """
+        self._links: Dict[Pid, Optional[int]] = dict()
+        """ Process local information about links, as the link protocol of
+            erl_dist_protocol defines it: linked pid -> None if the link is
+            active, or the id of our unlink that the other side has not
+            acknowledged yet (the link is then inactive). """
 
         self._signals: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         """ Exit (and maybe later other) signals are placed here and handled
@@ -187,9 +189,11 @@ class Process:
     async def handle_signals(self) -> None:
         """Called from Node if the Node knows that there's a signal waiting
         to be handled."""
-        while True:
-            # Signals defer exiting a process while doing something important
-            _exit, reason = await self._signals.get()
+        # Signals defer exiting a process while doing something important
+        while not self._signals.empty():
+            _exit, reason = self._signals.get_nowait()
+            if self.is_exiting_:
+                continue  # a process exits once
             self._on_exit_signal(reason)
 
     def handle_inbox(self) -> int:
@@ -220,19 +224,80 @@ class Process:
         else:
             self.inbox_.put_nowait(msg)
 
+    def links(self) -> Set[Pid]:
+        """The processes this one is linked to (active links only)."""
+        return {pid for pid, unlink_id in self._links.items() if unlink_id is None}
+
+    def links_to_node(self, node_name: str) -> Set[Pid]:
+        """Pids on ``node_name`` this process has link information about,
+        active or being unlinked."""
+        return {pid for pid in self._links if pid.node_name_ == node_name}
+
     def add_link(self, pid: Pid) -> None:
         """Links pid to this process.
         Please use Node method :py:meth:`~pyrlang.node.Node.link` for proper
         linking.
         """
-        self._links.add(pid)
+        self.link_sent(pid)
 
     def remove_link(self, pid: Pid) -> None:
-        """Unlinks pid from this process.
+        """Unlinks pid from this process at once, without the unlink protocol.
         Please use Node method :py:meth:`~pyrlang.node.Node.unlink` for
         proper unlinking.
         """
-        self._links.remove(pid)
+        self._links.pop(pid, None)
+
+    # The six transitions of the link protocol and the exit signal. Used by
+    # Node; the names follow "Link Protocol" in erl_dist_protocol.
+
+    def link_sent(self, pid: Pid) -> bool:
+        """This process links to ``pid``: the link becomes active and an
+        outstanding unlink is forgotten.
+
+        :return: True if a LINK signal has to be sent (the link was not active)
+        """
+        was_active = pid in self._links and self._links[pid] is None
+        self._links[pid] = None
+        return not was_active
+
+    def link_received(self, pid: Pid) -> None:
+        """A LINK signal from ``pid``: creates an active link, unless there
+        is link information already (an unacknowledged unlink stays so)."""
+        if pid not in self._links:
+            self._links[pid] = None
+
+    def unlink_sent(self, pid: Pid, unlink_id: int) -> bool:
+        """This process unlinks ``pid``: the link becomes inactive until the
+        other side acknowledges ``unlink_id``.
+
+        :return: True if an UNLINK_ID signal has to be sent (the link was active)
+        """
+        if pid in self._links and self._links[pid] is None:
+            self._links[pid] = unlink_id
+            return True
+        return False
+
+    def unlink_received(self, pid: Pid) -> None:
+        """An UNLINK_ID signal from ``pid``: an active link is removed; with
+        an unlink of our own outstanding nothing changes."""
+        if pid in self._links and self._links[pid] is None:
+            del self._links[pid]
+
+    def unlink_acked(self, pid: Pid, unlink_id: int) -> None:
+        """An UNLINK_ID_ACK signal from ``pid``: ends our unlink if it is
+        the one with ``unlink_id``."""
+        if self._links.get(pid) == unlink_id and unlink_id is not None:
+            del self._links[pid]
+
+    def link_broken(self, pid: Pid) -> bool:
+        """An exit signal due to the link with ``pid`` (it exited, or the
+        connection to its node was lost): the link information is removed.
+
+        :return: True if the link was active, so the signal has to be acted on
+        """
+        if pid not in self._links:
+            return False
+        return self._links.pop(pid) is None
 
     def exit(self, reason: Any = None) -> None:
         """Marks the object as exiting with the reason, informs links and
@@ -271,19 +336,17 @@ class Process:
             node.send_nowait(sender=self.pid_, receiver=monitor_owner, message=down_msg)
 
     def _trigger_links(self, reason: Any) -> None:
-        """Pass any exit reason other than 'normal' to linked processes.
-        If Reason is 'kill' it will be converted to 'killed'.
+        """Send the exit signal to the linked processes ('normal' too: it
+        ends the link on the other side). If Reason is 'kill' it will be
+        converted to 'killed'.
         """
-        if isinstance(reason, Atom):
-            if reason == "normal":
-                return
-
-            elif reason == "kill":
-                reason = Atom("killed")
+        if isinstance(reason, Atom) and reason == "kill":
+            reason = Atom("killed")
 
         node = self.get_node()
-        for link in self._links:
-            # For local pids, just forward them the exit signal
+        linked = self.links()
+        self._links.clear()
+        for link in linked:
             node.send_link_exit_notification(
                 sender=self.pid_, receiver=link, reason=reason
             )

@@ -150,6 +150,21 @@ class RawPeer:
             b"p" + codec.term_to_binary(control) + codec.term_to_binary(message), 4
         )
 
+    def send_control(self, control: tuple, message: object = None) -> None:
+        """A control message of a connected peer, with an optional payload."""
+        packet = b"p" + codec.term_to_binary(control)
+        if message is not None:
+            packet += codec.term_to_binary(message)
+        self.send(packet, 4)
+
+    async def recv_control(self) -> tuple[tuple, object]:
+        """The next control message and its payload (None if it has none)."""
+        packet = await self.recv_message()
+        assert packet[:1] == b"p", packet
+        control, tail = codec.binary_to_term(packet[1:])
+        assert isinstance(control, tuple), control
+        return control, (codec.binary_to_term(tail)[0] if tail else None)
+
     async def recv_reg_send(self) -> tuple[str, object]:
         """The next message: the registered name it is for and the term."""
         packet = await self.recv_message()

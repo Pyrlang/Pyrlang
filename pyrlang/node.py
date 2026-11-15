@@ -20,7 +20,12 @@ from term import Atom, Pid, Reference
 
 from pyrlang.dist_proto import DistributionFlags, ErlangDistribution
 from pyrlang.dist_proto.base_dist_protocol import BaseDistProtocol
-from pyrlang.errors import BadArgError, NodeException, ProcessNotFoundError
+from pyrlang.errors import (
+    BadArgError,
+    DistributionError,
+    NodeException,
+    ProcessNotFoundError,
+)
 from pyrlang.net_kernel import NetKernel
 from pyrlang.node_db import NodeDB
 from pyrlang.process import Process
@@ -30,6 +35,13 @@ LOG = logging.getLogger(__name__)
 
 # A pid, a registered name, or a (node name, pid or name) pair.
 _Receiver = Union[Pid, Atom, tuple[Any, Any]]
+
+
+# Exit reason of a link to a process that does not exist.
+_NOPROC = Atom("noproc")
+
+# Unlink ids are 64-bit and never 0.
+_MAX_UNLINK_ID = (1 << 64) - 1
 
 
 class Node:
@@ -75,6 +87,10 @@ class Node:
         """ Contains Pyrlang's own messages to the local node. """
 
         self.pid_counter_ = 0
+
+        self.unlink_counter_ = 0
+        """ The last unlink id used: ids are 1..2^64-1 and unique among the
+            unacknowledged UNLINK_ID signals of this node. """
         """ An internal counter used to generate unique process ids """
 
         self.processes_: Dict[Pid, Process] = {}
@@ -139,6 +155,8 @@ class Node:
 
     async def handle_signals(self) -> None:
         while self._signal_wakeups:
+            if self.is_exiting_:
+                return  # destroy() has dropped the processes
             s_pid = self._signal_wakeups.pop()
             if s_pid not in self.processes_:
                 LOG.info("got signal for untracked process %s", s_pid)
@@ -399,59 +417,108 @@ class Node:
         self._event_loop.create_task(link_task)
 
     async def link(self, pid1: Pid, pid2: Pid, local_only: bool = False) -> None:
-        """Check each of processes pid1 and pid2 if they are local, mutually
-        link them. Assume remote process handles its own linking.
+        """Link two processes, at least one of them local. A local process
+        gets the link at once; a remote one is sent a LINK signal, unless the
+        local process already has an active link to it.
 
         :param pid1: First pid
         :type pid1: term.pid.Pid
         :param pid2: Second pid
         :type pid2: term.pid.Pid
-        :param local_only: If set to True, linking to remote pids will send
-            LINK message over dist_proto protocol
+        :param local_only: If set to True, nothing is sent to a remote pid
         """
-        if pid1.is_local_to(self):
-            if pid1 in self.processes_:
-                self.processes_[pid1].add_link(pid2)
-            else:
-                # not exists
-                await self._send_exit_signal(pid2, pid1, Atom("noproc"))
-
-        elif not local_only:
-            link_m = ("link", pid2, pid1)
-            await self.dist_command(receiver_node=pid1.node_name_, message=link_m)
-
-        if pid2.is_local_to(self):
-            if pid2 in self.processes_:
-                self.processes_[pid2].add_link(pid1)
-            else:
-                # not exists
-                await self._send_exit_signal(pid1, pid2, Atom("noproc"))
-
-        elif not local_only:
-            link_m = ("link", pid1, pid2)
-            await self.dist_command(receiver_node=pid2.node_name_, message=link_m)
+        for mine, other in ((pid1, pid2), (pid2, pid1)):
+            if not mine.is_local_to(self):
+                continue
+            proc = self.processes_.get(mine)
+            if proc is None:
+                # Linking to a dead process: the other one gets exit 'noproc'
+                await self._link_exit(sender=mine, receiver=other, reason=_NOPROC)
+            elif proc.link_sent(other):
+                if not other.is_local_to(self) and not local_only:
+                    await self.dist_command(
+                        receiver_node=other.node_name_, message=("link", mine, other)
+                    )
 
     async def unlink(self, pid1: Pid, pid2: Pid, local_only: bool = False) -> None:
-        """Mutually unlink two processes.
+        """Unlink two processes, at least one of them local. Towards a
+        remote process this starts the unlink protocol: UNLINK_ID is sent and
+        the link is inactive from now on; the remote side acknowledges later.
 
         :param pid1: First pid
         :type pid1: term.pid.Pid
         :param pid2: Second pid
         :type pid2: term.pid.Pid
-        :param local_only: If set to True, linking to remote pids will send
-            UNLINK message over dist_proto protocol
+        :param local_only: If set to True, nothing is sent to a remote pid
+            and the link is dropped at once
         """
-        if pid1.is_local_to(self):
-            self.processes_[pid1].remove_link(pid2)
-        elif not local_only:
-            link_m = ("unlink", pid2, pid1)  # (unlink, localpid, remotepid)
-            await self.dist_command(receiver_node=pid1.node_name_, message=link_m)
+        for mine, other in ((pid1, pid2), (pid2, pid1)):
+            if not mine.is_local_to(self):
+                continue
+            proc = self.processes_.get(mine)
+            if proc is None:
+                continue
+            if other.is_local_to(self) or local_only:
+                proc.remove_link(other)
+                continue
+            self.unlink_counter_ = self.unlink_counter_ % _MAX_UNLINK_ID + 1
+            unlink_id = self.unlink_counter_
+            if proc.unlink_sent(other, unlink_id):
+                await self.dist_command(
+                    receiver_node=other.node_name_,
+                    message=("unlink", unlink_id, mine, other),
+                )
 
-        if pid2.is_local_to(self):
-            self.processes_[pid2].remove_link(pid1)
-        elif not local_only:
-            link_m = ("unlink", pid1, pid2)  # (unlink, localpid, remotepid)
-            await self.dist_command(receiver_node=pid2.node_name_, message=link_m)
+    #
+    # Link signals arriving from another node
+    #
+
+    async def on_link(self, from_pid: Pid, to_pid: Pid) -> None:
+        """A LINK signal: ``from_pid`` (remote) links to ``to_pid`` (local)."""
+        proc = self.processes_.get(to_pid)
+        if proc is None:
+            await self._link_exit(sender=to_pid, receiver=from_pid, reason=_NOPROC)
+        else:
+            proc.link_received(from_pid)
+
+    def on_unlink_id(self, from_pid: Pid, to_pid: Pid) -> None:
+        """An UNLINK_ID signal (the connection has sent the ack already)."""
+        proc = self.processes_.get(to_pid)
+        if proc is not None:
+            proc.unlink_received(from_pid)
+
+    def on_unlink_id_ack(self, unlink_id: int, from_pid: Pid, to_pid: Pid) -> None:
+        """An UNLINK_ID_ACK signal for an unlink ``to_pid`` (local) started."""
+        proc = self.processes_.get(to_pid)
+        if proc is not None:
+            proc.unlink_acked(from_pid, unlink_id)
+
+    def on_link_exit(self, from_pid: Pid, to_pid: Pid, reason: Any) -> None:
+        """An exit signal due to a link: ``from_pid`` exited, or it is on a
+        node the connection to which was lost. ``to_pid`` (local) reacts only
+        if its link is active; reason ``normal`` just ends the link."""
+        proc = self.processes_.get(to_pid)
+        if proc is None or not proc.link_broken(from_pid):
+            return
+        if not (isinstance(reason, Atom) and reason == "normal"):
+            proc.exit(reason)
+
+    def on_dist_node_down(self, node_name: str) -> None:
+        """The connection to ``node_name`` is gone: every link over it ends
+        with exit reason ``noconnection``."""
+        for proc in list(self.processes_.values()):
+            for pid in proc.links_to_node(node_name):
+                self.on_link_exit(pid, proc.pid_, Atom("noconnection"))
+
+    async def _link_exit(self, sender: Pid, receiver: Pid, reason: Any) -> None:
+        """Deliver the exit signal of a link from ``sender`` to ``receiver``."""
+        if receiver.is_local_to(self):
+            self.on_link_exit(sender, receiver, reason)
+        else:
+            await self.dist_command(
+                receiver_node=receiver.node_name_,
+                message=("exit", sender, receiver, reason),
+            )
 
     def monitor_process(
         self,
@@ -634,12 +701,13 @@ class Node:
     ) -> None:
         """Delivers exit message due to a linked process dead to a local
         or remote process."""
-        await self._send_exit_signal(
-            sender=sender,
-            receiver=receiver,
-            reason=reason,
-            dist_protocol_message="exit",
-        )
+        if sender is None:
+            return
+        try:
+            await self._link_exit(sender=sender, receiver=receiver, reason=reason)
+        except (NodeException, DistributionError) as e:
+            # The other node is gone; it sees 'noconnection' for the link.
+            LOG.info("Exit signal %s -> %s not sent: %s", sender, receiver, e)
 
     async def _send_exit_signal(
         self,

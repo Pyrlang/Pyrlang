@@ -48,7 +48,7 @@ def _decode_options() -> dict[str, Any]:
 CONTROL_TERM_LINK = 1
 CONTROL_TERM_SEND = 2
 CONTROL_TERM_EXIT = 3
-CONTROL_TERM_UNLINK = 4  # TODO
+CONTROL_TERM_UNLINK = 4  # obsolete since OTP 26, replaced by UNLINK_ID
 
 CONTROL_TERM_NODE_LINK = 5  # Deprecated, can be later reused by BEAM VM
 
@@ -67,6 +67,10 @@ CONTROL_TERM_MONITOR_P_EXIT = 21
 
 CONTROL_TERM_SEND_SENDER = 22
 CONTROL_TERM_SEND_SENDER_TT = 23
+
+# The link protocol of OTP 23.3, mandatory since OTP 26 (DFLAG_UNLINK_ID).
+CONTROL_TERM_UNLINK_ID = 35
+CONTROL_TERM_UNLINK_ID_ACK = 36
 
 
 class BaseDistProtocol(asyncio.Protocol):
@@ -229,6 +233,7 @@ class BaseDistProtocol(asyncio.Protocol):
             # A newer connection to the same peer may have replaced this one.
             if n.dist_nodes_.get(self.peer_name_) is self:
                 n.unregister_dist_node(self.peer_name_)
+                n.on_dist_node_down(self.peer_name_)
 
     def _inform_local_node(self, msg: Any) -> None:
         self.get_node().inbox_.put_nowait(msg)
@@ -278,11 +283,23 @@ class BaseDistProtocol(asyncio.Protocol):
 
         elif ctrl_msg_type == CONTROL_TERM_LINK:
             _, from_pid, to_pid = control_term
-            await n.link(from_pid, to_pid, local_only=True)
+            await n.on_link(from_pid, to_pid)
+
+        elif ctrl_msg_type == CONTROL_TERM_UNLINK_ID:
+            _, unlink_id, from_pid, to_pid = control_term
+            # The ack goes out before anything else can be sent to from_pid.
+            ack = (CONTROL_TERM_UNLINK_ID_ACK, unlink_id, to_pid, from_pid)
+            self._control_message(ack, None)
+            n.on_unlink_id(from_pid, to_pid)
+
+        elif ctrl_msg_type == CONTROL_TERM_UNLINK_ID_ACK:
+            _, unlink_id, from_pid, to_pid = control_term
+            n.on_unlink_id_ack(unlink_id, from_pid, to_pid)
 
         elif ctrl_msg_type == CONTROL_TERM_UNLINK:
-            _, from_pid, to_pid = control_term
-            await n.unlink(from_pid, to_pid, local_only=True)
+            # Not part of the protocol any more: a peer that was shown
+            # DFLAG_UNLINK_ID must not send it.
+            LOG.warning("Ignored obsolete UNLINK signal %s", control_term)
 
         elif ctrl_msg_type == CONTROL_TERM_MONITOR_P:
             _, sender, target, ref = control_term
@@ -307,7 +324,14 @@ class BaseDistProtocol(asyncio.Protocol):
             except ProcessNotFoundError:
                 pass
 
-        elif ctrl_msg_type in [CONTROL_TERM_EXIT, CONTROL_TERM_EXIT2]:
+        elif ctrl_msg_type == CONTROL_TERM_EXIT:
+            # Exit signal due to a link
+            _, from_pid, to_pid, reason = control_term
+            if to_pid.is_local_to(n):
+                n.on_link_exit(from_pid, to_pid, reason)
+
+        elif ctrl_msg_type == CONTROL_TERM_EXIT2:
+            # exit/2 called on the other node
             _, from_pid, to_pid, reason = control_term
             if to_pid.is_local_to(n):
                 n.exit_process(from_pid, to_pid, reason)
@@ -384,6 +408,12 @@ class BaseDistProtocol(asyncio.Protocol):
             _, pid1, pid2 = m
             ctrl = (CONTROL_TERM_LINK, pid1, pid2)
             LOG.info("Sending link %s <-> %s", pid1, pid2)
+            return self._control_message(ctrl, None)
+
+        elif m[0] == "unlink":
+            _, unlink_id, from_pid, to_pid = m
+            ctrl = (CONTROL_TERM_UNLINK_ID, unlink_id, from_pid, to_pid)
+            LOG.info("Sending unlink %s -> %s", from_pid, to_pid)
             return self._control_message(ctrl, None)
 
         LOG.error("Unhandled message to InConnection %s", m)
@@ -466,6 +496,7 @@ class BaseDistProtocol(asyncio.Protocol):
         if old is not None and old is not self:
             LOG.info("Replacing the old connection to %s", self.peer_name_)
             old.destroy()
+            n.on_dist_node_down(self.peer_name_)
         n.register_dist_node(self.peer_name_, self)
         self.inbox_task_ = n.get_loop().create_task(self.listen_on_inbox())
 

@@ -379,8 +379,7 @@ def xfail_from_otp_26(otp: Otp, request: pytest.FixtureRequest) -> None:
         request.applymarker(
             pytest.mark.xfail(
                 strict=True,
-                reason="PYRL-08: OTP %d needs DFLAG_V4_NC and DFLAG_UNLINK_ID"
-                % otp.major,
+                reason="PYRL-08: OTP %d needs DFLAG_V4_NC" % otp.major,
             )
         )
 
