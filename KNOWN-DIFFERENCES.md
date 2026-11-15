@@ -13,6 +13,22 @@ gone.
   before EPMD has answered. Example: EPMD offers 1794707079, the node's pids
   carry another value; both are non-zero and differ per start.
 
+- **A node that cannot register in EPMD keeps running.** `erl` does not
+  start then. Pyrlang logs the error and raises it from
+  `await node.wait_started()` (`EPMDConnectionError`); the node object
+  exists and listens, but no other node can find it. EPMD is tried once,
+  with a 5 s timeout.
+- **Without EPMD, other nodes are reached only through `Node.connect`.**
+  `erl -erl_epmd_port N` assumes that every node listens on port `N`;
+  `Node(..., epmd=False)` assumes nothing: a send to a node it is not
+  connected to raises `NodeException`. Example: `Node("py@host", cookie,
+  epmd=False, dist_port=4370)`, then `await node.connect("erl@host",
+  "host", 4370)`.
+- **A node's host part is resolved by the system resolver only.** OTP
+  honours `inet_db` settings (`-kernel inet_dist_use_interface`, hosts
+  files of its own, IPv6 preference); Pyrlang connects to whatever
+  `getaddrinfo` returns first that works.
+
 ## Handshake
 
 - **The old `'n'` name message is refused.** OTP 29's `dist_util:recv_name`

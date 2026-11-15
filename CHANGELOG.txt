@@ -107,6 +107,20 @@ Unreleased
     lets Erlang's `spawn/4`, `spawn_link/4`, `spawn_monitor/4`, `spawn_opt/5`
     and `spawn_request/5` start a Python `Process`.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
+*   EPMD client: a node registers with the right type (77 for a visible
+    node, 72 for `Node(hidden=True)`; it was always 77), replies are read
+    completely however they are split, host names are resolved without
+    blocking the event loop, and every wait has a 5 s timeout. A failure
+    is an `EPMDConnectionError` with the address and the cause; a send to
+    a node whose EPMD cannot be asked raises `NodeException`.
+    `EPMDClient.connect()` no longer retries for 25 s and returns `False`:
+    it raises at once. `EPMDClient.close()` is safe before `connect()`.
+*   New `await Node.wait_started()`: returns when the node listens and is
+    registered, or raises why it is not.
+*   Nodes without EPMD: `Node(..., epmd=False)` does not register,
+    `Node(..., dist_port=N)` listens on a fixed port, and
+    `await Node.connect(name, host, port)` connects to a node whose port
+    is known (`erl -start_epmd false -erl_epmd_port N`).
 *   `DFLAG_DIST_HDR_ATOM_CACHE` and `DFLAG_FRAGMENTS` are advertised:
     peers send distribution headers with their atom cache and split large
     messages into fragments, so a small message is not held up behind a

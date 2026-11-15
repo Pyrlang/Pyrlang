@@ -28,6 +28,7 @@ from pyrlang.errors import (
     DistributionError,
     NodeException,
     ProcessNotFoundError,
+    PyrlangException,
 )
 from pyrlang.net_kernel import NetKernel
 from pyrlang.node_db import NodeDB
@@ -92,12 +93,15 @@ class Node:
         hidden: bool = False,
         net_ticktime: float = 60,
         max_fragmented_size: int = 256 * 1024 * 1024,
+        epmd: bool = True,
+        dist_port: int = 0,
     ) -> None:
         """Sets up the new node, initiating EPMD connection as necessary
         :param node_name: str
         :param cookie: str
         :param hidden: bool - set to True if you want node to be hidden
-            (i.e. not visible in remote ``nodes().``)
+            (i.e. not visible in remote ``nodes().``, only in
+            ``nodes(hidden)``; EPMD lists it as a hidden node)
         :param net_ticktime: seconds, as OTP's kernel parameter of that name
             (default 60 there too): an idle connection is ticked every quarter
             of it, and a node silent for that long is considered down. Use
@@ -105,6 +109,10 @@ class Node:
         :param max_fragmented_size: bytes; large messages arrive in
             fragments, and a peer whose unfinished messages on one connection
             exceed this many bytes is disconnected (default 256 MiB)
+        :param epmd: False starts the node without EPMD: it does not
+            register, and other nodes are reached with :py:meth:`connect`
+        :param dist_port: the port other nodes connect to; default 0 picks a
+            free one. Give a fixed port when the node runs without EPMD
         """
         if not net_ticktime > 0:
             raise BadArgError("net_ticktime must be positive")
@@ -169,7 +177,9 @@ class Node:
         self._dist_waiters: Dict[str, list[asyncio.Future[None]]] = {}
         """ Who waits for a connection to a peer to be established. """
 
-        self.dist_ = ErlangDistribution(node_name=node_name)
+        self.dist_ = ErlangDistribution(
+            node_name=node_name, hidden=hidden, use_epmd=epmd, dist_port=dist_port
+        )
 
         # Spawn and register (automatically) the process 'rex' for remote
         # execution, which takes 'rpc:call's from Erlang
@@ -182,19 +192,52 @@ class Node:
         # A Node lives in a running loop: get_event_loop() raises without one
         # since Python 3.14, and the node's tasks must run in the caller's loop.
         self._event_loop = asyncio.get_running_loop()
-        self._event_loop.create_task(self._async_loop())
+        # Done when the node listens and is registered; holds the error if
+        # that failed.
+        self._started: asyncio.Future[None] = self._event_loop.create_future()
+        self._loop_task = self._event_loop.create_task(self._async_loop())
         # future object we're awaiting when running the loop for the node
         self.__completed_future = self._event_loop.create_future()
 
     async def _async_loop(self) -> None:
-        # This is important before we can begin spawning processes
-        # to get the correct node creation
-        await self.dist_.start_distribution()
+        try:
+            await self.dist_.start_distribution()
+        except (PyrlangException, OSError) as e:
+            LOG.error("Node %s could not start: %s", self.node_name_, e)
+            if not self._started.done():
+                self._started.set_exception(e)
+                self._started.exception()  # seen, whether or not someone waits
+            return
+        if not self._started.done():
+            self._started.set_result(None)
 
-        while not self.is_exiting_:
-            await asyncio.sleep(1)
+    async def wait_started(self) -> None:
+        """Wait until the node accepts connections and is registered in
+        EPMD (if it uses EPMD).
 
-        # LOG.info("Node async_loop ended")
+        :raises EPMDConnectionError: EPMD cannot be reached, or refused the
+            node name
+        :raises OSError: the node cannot listen on its port
+        :raises NodeException: the node was destroyed before it started
+        """
+        await asyncio.shield(self._started)
+
+    async def connect(self, node_name: str, host: str, port: int) -> None:
+        """Connect to the node ``node_name`` that listens on ``host:port``,
+        without asking EPMD (a node started with ``-erl_epmd_port`` or
+        ``ERL_DIST_PORT``, or one whose port is known otherwise). Messages
+        to that node then use this connection. Does nothing if the node is
+        connected already.
+
+        :raises DistributionError: the node cannot be reached or the
+            handshake fails
+        """
+        if node_name not in self.dist_nodes_:
+            await self.dist_.connect_to_node(
+                local_node=self.node_name_,
+                remote_node=node_name,
+                address=(host, port),
+            )
 
     async def handle_signals(self) -> None:
         while self._signal_wakeups:
@@ -862,6 +905,12 @@ class Node:
         self.dist_nodes_.clear()
 
         self.dist_.destroy()
+        self._loop_task.cancel()
+        if not self._started.done():
+            self._started.set_exception(
+                NodeException("Node %s was destroyed" % self.node_name_)
+            )
+            self._started.exception()
         self.node_db.remove(self.node_name_)
         self.__completed_future.set_result(True)
         del self

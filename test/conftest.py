@@ -36,7 +36,6 @@ import pytest
 import pytest_asyncio
 from term import Atom, Pid
 
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.node import Node
 from pyrlang.process import Process
 
@@ -210,9 +209,9 @@ def _stop(proc: subprocess.Popen[bytes] | subprocess.Popen[str]) -> None:
             proc.wait()
 
 
-@pytest.fixture
-def epmd_port(otp: Otp, monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
-    """Port of a private OTP ``epmd``; ``ERL_EPMD_PORT`` is set to it."""
+@contextlib.contextmanager
+def otp_epmd(otp: Otp) -> Iterator[int]:
+    """A private OTP ``epmd`` of that release; gives its port."""
     port = _free_port()
     proc = subprocess.Popen(
         [otp.tool("epmd"), "-port", str(port)],
@@ -222,7 +221,6 @@ def epmd_port(otp: Otp, monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
     )
     try:
         _wait_for_port(port, proc)
-        monkeypatch.setenv("ERL_EPMD_PORT", str(port))
         yield port
     finally:
         subprocess.run(
@@ -232,6 +230,37 @@ def epmd_port(otp: Otp, monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
             timeout=TIMEOUT,
         )
         _stop(proc)
+
+
+@contextlib.contextmanager
+def python_epmd() -> Iterator[int]:
+    """The Python EPMD server (package ``epmd``, the sibling repository) on
+    a free port of 127.0.0.1, in a thread with its own event loop, so that
+    it answers while the test's loop is busy; gives its port."""
+    try:
+        from epmd import Epmd
+    except ImportError as e:
+        pytest.fail("The Python EPMD is not installed (pip install -e Epmd): %s" % e)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    server = Epmd(host="127.0.0.1", port=0)
+    try:
+        asyncio.run_coroutine_threadsafe(server.start(), loop).result(TIMEOUT)
+        yield server.port
+    finally:
+        asyncio.run_coroutine_threadsafe(server.stop(), loop).result(TIMEOUT)
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(TIMEOUT)
+        loop.close()
+
+
+@pytest.fixture
+def epmd_port(otp: Otp, monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
+    """Port of a private OTP ``epmd``; ``ERL_EPMD_PORT`` is set to it."""
+    with otp_epmd(otp) as port:
+        monkeypatch.setenv("ERL_EPMD_PORT", str(port))
+        yield port
 
 
 # An expression evaluated by ErlNode raised; the text is the {Class, Reason}.
@@ -256,8 +285,11 @@ class ErlNode:
         """
         self.name = unique_name("erl") if name is None else name
         env = dict(os.environ, ERL_EPMD_PORT=str(epmd_port))
+        # -start_epmd false: the test's EPMD runs already, and erl must not
+        # start an OTP epmd next to a Python one.
         self.proc_ = subprocess.Popen(
-            [otp.tool("erl"), "-noshell", "-name", self.name, "-setcookie", cookie]
+            [otp.tool("erl"), "-noshell", "-start_epmd", "false"]
+            + ["-name", self.name, "-setcookie", cookie]
             + list(args)
             + ["-pa", str(otp.beam_dir), "-s", "py_eval", "main"],
             stdin=subprocess.PIPE,
@@ -362,11 +394,7 @@ async def started_node(epmd_port: int, **node_args: Any) -> AsyncIterator[Node]:
     node_args.setdefault("cookie", COOKIE)
     node = Node(node_name=name, **node_args)
     try:
-        deadline = time.monotonic() + TIMEOUT
-        while await EPMDClient.query_node(name, epmd_port) is None:
-            if time.monotonic() > deadline:
-                raise TimeoutError("%s did not register in EPMD" % name)
-            await asyncio.sleep(0.05)
+        await asyncio.wait_for(node.wait_started(), TIMEOUT)
         yield node
     finally:
         node.destroy()

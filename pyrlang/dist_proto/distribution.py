@@ -23,7 +23,12 @@ from typing import Optional, cast
 import pyrlang
 from pyrlang.dist_proto import DistClientProtocol
 from pyrlang.dist_proto.epmd_client import EPMDClient
-from pyrlang.errors import DistributionError, SimultaneousConnectError
+from pyrlang.errors import (
+    DistributionError,
+    EPMDConnectionError,
+    NodeException,
+    SimultaneousConnectError,
+)
 from pyrlang.node_db import NodeDB
 
 LOG = logging.getLogger(__name__)
@@ -52,9 +57,23 @@ class ErlangDistribution:
     protocol.
     """
 
-    def __init__(self, node_name: str) -> None:
+    def __init__(
+        self,
+        node_name: str,
+        hidden: bool = False,
+        use_epmd: bool = True,
+        dist_port: int = 0,
+    ) -> None:
+        """:param hidden: register in EPMD as a hidden node (type 72)
+        :param use_epmd: register in EPMD and ask it where other nodes are
+        :param dist_port: port to listen on; 0 picks a free one
+        """
         self.node_name_ = node_name
         """ Node name, a string. """
+
+        self.hidden_ = hidden
+        self.use_epmd_ = use_epmd
+        self.dist_port_ = dist_port
 
         self.creation_ = new_creation()
         """ Creation of this incarnation of the node, part of every pid and
@@ -67,6 +86,9 @@ class ErlangDistribution:
         self.in_srv_: Optional[asyncio.AbstractServer] = None
         self.epmd_ = EPMDClient()
         self.n_connect_tries_ = 5
+
+        self.serve_task_: Optional[asyncio.Task[None]] = None
+        """ Runs run_dist_server; cancelled when the node stops. """
 
         self.connecting_: dict[str, asyncio.Task[bool]] = {}
         """ Connection setups this node started, by peer name; everyone who
@@ -88,25 +110,28 @@ class ErlangDistribution:
 
         self.in_srv_ = await asyncio.get_running_loop().create_server(
             host="0.0.0.0",
-            port=0,
+            port=self.dist_port_,
             protocol_factory=lambda: DistServerProtocol(self.node_name_),
         )
         self.in_port_ = self.in_srv_.sockets[0].getsockname()[1]
         LOG.info("Listening for dist connections on port %s", self.in_port_)
 
     async def start_distribution(self) -> bool:
-        """1. Starts local Erlang distribution server on a random port
-        2. Looks up EPMD daemon and connects to it trying to discover other
-            Erlang nodes.
+        """Start listening for other nodes and, unless the node does not use
+        EPMD, register in the local EPMD.
+
+        :raises OSError: the listening port is in use
+        :raises EPMDConnectionError: EPMD cannot be reached or refuses the
+            node name
         """
         await self.start_server()
-        if not await self.epmd_.connect():
-            return False
-
-        res = await self.epmd_.alive2(self)
-        e = node_db.get_loop()
-        e.create_task(self.run_dist_server())
-        return res
+        if self.use_epmd_:
+            await self.epmd_.connect()
+            await self.epmd_.alive2(self)
+        self.serve_task_ = asyncio.get_running_loop().create_task(
+            self.run_dist_server()
+        )
+        return True
 
     async def run_dist_server(self) -> None:
         if sys.version_info.minor < 7:
@@ -124,6 +149,9 @@ class ErlangDistribution:
         """Finish EPMD connection, this will remove the node from the list of
         available nodes on EPMD
         """
+        if self.serve_task_ is not None:
+            self.serve_task_.cancel()
+            self.serve_task_ = None
         if self.in_srv_ is not None:
             self.in_srv_.close()
         self.epmd_.close()
@@ -139,20 +167,29 @@ class ErlangDistribution:
         self.disconnect_epmd()
         del self.epmd_
 
-    async def connect_to_node(self, local_node: str, remote_node: str) -> bool:
+    async def connect_to_node(
+        self,
+        local_node: str,
+        remote_node: str,
+        address: Optional[tuple[str, int]] = None,
+    ) -> bool:
         """Query EPMD where is the node, connect and run the handshake.
         Concurrent calls for one node share one connection setup.
 
         :param local_node: name of the local Erlang Node object
         :param remote_node: String with node 'name@ip'
+        :param address: host and port of the node, if known; EPMD is not
+            asked then
         :return: True once the connection is established; False if EPMD does
             not know the node
         :raises DistributionError: the handshake failed or timed out
+        :raises NodeException: the node's EPMD cannot be asked, or this node
+            does not use EPMD and no address was given
         """
         task = self.connecting_.get(remote_node)
         if task is None:
             task = asyncio.get_running_loop().create_task(
-                self._connect(local_node, remote_node)
+                self._connect(local_node, remote_node, address)
             )
             self.connecting_[remote_node] = task
             task.add_done_callback(lambda done: self._connect_done(remote_node, done))
@@ -165,11 +202,26 @@ class ErlangDistribution:
         if not task.cancelled():
             task.exception()  # seen here, in case every caller gave up
 
-    async def _connect(self, local_node: str, remote_node: str) -> bool:
+    async def _connect(
+        self, local_node: str, remote_node: str, address: Optional[tuple[str, int]]
+    ) -> bool:
         """One connection setup; see :py:meth:`connect_to_node`."""
         node = node_db.get(local_node)
         try:
-            query_result = await EPMDClient.query_node(remote_node)
+            query_result = address
+            if query_result is None:
+                if not self.use_epmd_:
+                    raise NodeException(
+                        "Node %s is not connected and this node does not use "
+                        "EPMD: connect with Node.connect(name, host, port)"
+                        % remote_node
+                    )
+                try:
+                    query_result = await EPMDClient.query_node(remote_node)
+                except EPMDConnectionError as e:
+                    raise NodeException(
+                        "Cannot find node %s: %s" % (remote_node, e)
+                    ) from e
             if query_result is None:
                 # Connection to node failed, node is not known
                 return False
