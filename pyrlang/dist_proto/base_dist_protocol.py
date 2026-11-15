@@ -18,13 +18,13 @@ import asyncio
 import logging
 import struct
 import time
-from hashlib import md5
 from typing import TYPE_CHECKING, Any, NoReturn, Optional, Tuple, Union
 
 from term import codec, util
 from term.atom import Atom
 from term.pid import Pid
 
+from pyrlang.dist_proto import handshake
 from pyrlang.errors import DistributionError
 from pyrlang.node_db import NodeDB
 
@@ -202,7 +202,9 @@ class BaseDistProtocol(asyncio.Protocol):
         # Loop while the data is consumed, stop when not consumed anymore
         self.on_packet(packet)
 
-        LOG.debug("unconsumed: %s, state=%s", self.unconsumed_data_, self.state_)
+        LOG.debug(
+            "unconsumed: %d bytes, state=%s", len(self.unconsumed_data_), self.state_
+        )
         return True
 
     def on_packet(self, data: bytes) -> bytes:
@@ -233,7 +235,8 @@ class BaseDistProtocol(asyncio.Protocol):
 
     def _send_packet2(self, content: bytes) -> None:
         """Send a handshake-time status message with a 2 byte length prefix"""
-        LOG.debug("out %d: %s", len(content), content)
+        # Handshake packets carry challenges and digests: only sizes are logged.
+        LOG.debug("out: handshake packet of %d bytes", len(content))
         msg = struct.pack(">H", len(content)) + content
         if self.transport_ is None:
             self.raise_protocol_error(
@@ -412,8 +415,7 @@ class BaseDistProtocol(asyncio.Protocol):
 
     @staticmethod
     def make_digest(challenge: int, cookie: str) -> bytes:
-        result = md5(bytes(cookie, "ascii") + bytes(str(challenge), "ascii")).digest()
-        return result
+        return handshake.digest(challenge, cookie)
 
     def raise_protocol_error(self, msg: str) -> NoReturn:
         LOG.error("Error: %s (state %s)", msg, self.state_)
@@ -424,10 +426,7 @@ class BaseDistProtocol(asyncio.Protocol):
         """Hash cookie + the challenge together producing a verification hash
         and return if they match against the offered 'digest'.
         """
-        expected_digest = BaseDistProtocol.make_digest(challenge, cookie)
-        # LOG("Check digest: expected digest", expected_digest,
-        #  "peer digest", digest)
-        return digest == expected_digest
+        return handshake.digest_matches(digest, challenge, cookie)
 
     def on_packet_connected(self, data: bytes) -> bytes:
         """Handle incoming dist packets in the connected state."""

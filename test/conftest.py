@@ -352,10 +352,16 @@ def erl_nodes(otp: Otp, epmd_port: int) -> Iterator[ErlNodes]:
 
 
 @pytest_asyncio.fixture
-async def py_node(epmd_port: int) -> AsyncIterator[Node]:
-    """A Pyrlang node in the test's loop, registered in the private EPMD."""
+async def py_node(
+    epmd_port: int, request: pytest.FixtureRequest
+) -> AsyncIterator[Node]:
+    """A Pyrlang node in the test's loop, registered in the private EPMD.
+
+    Its cookie is ``COOKIE``, or the value given through
+    ``@pytest.mark.parametrize("py_node", [cookie], indirect=True)``.
+    """
     name = unique_name("py")
-    node = Node(node_name=name, cookie=COOKIE)
+    node = Node(node_name=name, cookie=getattr(request, "param", COOKIE))
     try:
         deadline = time.monotonic() + TIMEOUT
         while await EPMDClient.query_node(name, epmd_port) is None:

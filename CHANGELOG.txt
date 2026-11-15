@@ -42,6 +42,10 @@ Unreleased
     `ErlangDistribution.connect_to_node` returns after the handshake.
 *   Fixed: a closed connection stayed registered, so later messages to that
     node were lost instead of reconnecting.
+*   Handshake challenges come from `secrets`, digests are compared in
+    constant time, and challenges, digests and packet contents are no
+    longer written to the log. A cookie may use any Latin-1 character (it
+    was ASCII only); OTP cannot use other cookies, and neither can we.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
 
 0.7 (2018-09-11)

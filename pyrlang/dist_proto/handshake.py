@@ -23,8 +23,11 @@ with other characters cannot take part in a handshake with OTP.
 Malformed input raises :py:class:`~pyrlang.errors.DistributionError`.
 """
 
+import hmac
+import secrets
 import struct
 from dataclasses import dataclass
+from hashlib import md5
 
 from pyrlang.errors import DistributionError
 
@@ -81,6 +84,33 @@ class ChallengeReply:
 @dataclass(frozen=True)
 class ChallengeAck:
     digest: bytes
+
+
+def new_challenge() -> int:
+    """A 32-bit challenge from the system's secure random source."""
+    return secrets.randbits(32)
+
+
+def digest(challenge: int, cookie: str) -> bytes:
+    """``md5(Cookie ++ integer_to_list(Challenge))`` as ``dist_util:gen_digest``
+    computes it: the cookie's characters are bytes, so it must be Latin-1
+    (OTP fails with ``badarg`` on any other cookie).
+    """
+    try:
+        raw = cookie.encode("latin-1")
+    except UnicodeEncodeError:
+        # The cookie itself stays out of the message and the logs.
+        raise DistributionError(
+            "The cookie has characters outside Latin-1; "
+            "Erlang/OTP cannot use such a cookie"
+        ) from None
+    return md5(raw + str(challenge).encode("ascii")).digest()
+
+
+def digest_matches(received: bytes, challenge: int, cookie: str) -> bool:
+    """Whether ``received`` is the digest of ``challenge``; the comparison
+    takes the same time wherever the first difference is."""
+    return hmac.compare_digest(received, digest(challenge, cookie))
 
 
 def _tag(data: bytes, expected: bytes, what: str) -> None:
@@ -232,6 +262,9 @@ def decode_challenge_ack(data: bytes) -> ChallengeAck:
 
 
 __all__ = [
+    "new_challenge",
+    "digest",
+    "digest_matches",
     "DIGEST_SIZE",
     "STATUSES",
     "Name",

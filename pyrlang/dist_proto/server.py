@@ -18,7 +18,6 @@ incoming data, the socket is handled by the Async Engine (pyrlang.async).
 """
 
 import logging
-import random
 from typing import Optional
 
 from pyrlang.dist_proto import flags, handshake
@@ -101,7 +100,7 @@ class DistServerProtocol(BaseDistProtocol):
         return b""
 
     def _start_challenge(self) -> None:
-        self.my_challenge_ = int(random.random() * 0x7FFFFFFF)
+        self.my_challenge_ = handshake.new_challenge()
         self._send_challenge(self.my_challenge_)
         self.state_ = self.WAIT_CHALLENGE_REPLY
 

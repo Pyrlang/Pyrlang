@@ -18,7 +18,6 @@ by our node to another node with the help of EPMD).
 
 import asyncio
 import logging
-import random
 from typing import Optional
 
 from pyrlang.dist_proto import flags, handshake
@@ -177,7 +176,7 @@ class DistClientProtocol(BaseDistProtocol):
 
     def _send_challenge_reply(self, challenge: int) -> None:
         digest = self.make_digest(challenge, self.get_node().get_cookie())
-        self.my_challenge_ = int(random.random() * 0x7FFFFFFF)
+        self.my_challenge_ = handshake.new_challenge()
 
         reply = handshake.ChallengeReply(challenge=self.my_challenge_, digest=digest)
         return self._send_packet2(handshake.encode_challenge_reply(reply))
