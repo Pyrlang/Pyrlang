@@ -114,9 +114,9 @@ class ErlangDistribution:
             # Connection to node failed, node is not known
             return False
         else:
-            host, port, dist_vsn = query_result
+            host, port = query_result
             await asyncio.get_running_loop().create_connection(
-                lambda: DistClientProtocol(node_name=local_node, dist_vsn=dist_vsn),
+                lambda: DistClientProtocol(node_name=local_node),
                 host=host,
                 port=port,
             )

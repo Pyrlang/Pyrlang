@@ -1,0 +1,170 @@
+"""A hand-driven peer for handshake tests: plain sockets that speak just
+enough of the distribution and EPMD protocols to play an Erlang node, for
+input a real OTP node cannot be made to send.
+
+Modelled on the helpers of ``erl_distribution_wb_SUITE`` (``send_name``,
+``recv_status``, ``recv_challenge``, ``register_node``, ...). Nothing here
+uses Pyrlang's own handshake code: packets are built with ``struct``.
+"""
+
+import asyncio
+import struct
+from hashlib import md5
+
+from conftest import COOKIE, unique_name
+
+from pyrlang.dist_proto import flags
+
+# Seconds to wait for a packet or for the node to close a connection.
+WAIT = 10.0
+
+# What erl_distribution_wb_SUITE:send_name/3 advertises.
+PEER_FLAGS = flags.DFLAGS_MANDATORY | flags.DFLAG_MANDATORY_25_DIGEST
+
+
+def digest(challenge: int, cookie: str = COOKIE) -> bytes:
+    """``erlang:md5(Cookie ++ integer_to_list(Challenge))``"""
+    return md5(cookie.encode("utf-8") + str(challenge).encode("ascii")).digest()
+
+
+def name_packet(name: str, peer_flags: int = PEER_FLAGS, creation: int = 1) -> bytes:
+    """``'N', Flags:64, Creation:32, Nlen:16, Name``"""
+    raw = name.encode("latin-1")
+    return b"N" + struct.pack(">QIH", peer_flags, creation, len(raw)) + raw
+
+
+def challenge_packet(
+    name: str, challenge: int, peer_flags: int = PEER_FLAGS, creation: int = 1
+) -> bytes:
+    """``'N', Flags:64, Challenge:32, Creation:32, Nlen:16, Name``"""
+    raw = name.encode("latin-1")
+    head = struct.pack(">QIIH", peer_flags, challenge, creation, len(raw))
+    return b"N" + head + raw
+
+
+# One TCP connection to or from the node under test.
+class RawPeer:
+    def __init__(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        self.reader_ = reader
+        self.writer_ = writer
+
+    @classmethod
+    async def connect(cls, port: int) -> "RawPeer":
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        return cls(reader, writer)
+
+    def send(self, packet: bytes, header: int = 2) -> None:
+        """Send one packet with a ``header``-byte length prefix."""
+        self.writer_.write(len(packet).to_bytes(header, "big") + packet)
+
+    async def recv(self, header: int = 2) -> bytes:
+        """The next packet, without its length prefix.
+
+        :raises asyncio.IncompleteReadError: the node closed the connection
+        """
+        size = await asyncio.wait_for(self.reader_.readexactly(header), WAIT)
+        return await asyncio.wait_for(
+            self.reader_.readexactly(int.from_bytes(size, "big")), WAIT
+        )
+
+    async def recv_message(self) -> bytes:
+        """The next packet of a connected peer that is not a tick."""
+        while True:
+            packet = await self.recv(4)
+            if packet:
+                return packet
+
+    async def closed_by_node(self) -> bool:
+        """True if the node closes the connection (what it sent before that
+        is dropped)."""
+        try:
+            await asyncio.wait_for(self.reader_.read(), WAIT)
+            return True
+        except ConnectionError:
+            return True
+        except TimeoutError:
+            return False
+
+    def close(self) -> None:
+        self.writer_.close()
+
+    async def recv_challenge(self) -> tuple[int, int, int, str]:
+        """Flags, challenge, creation and name of a challenge message."""
+        packet = await self.recv()
+        assert packet[:1] == b"N", packet
+        peer_flags, challenge, creation, nlen = struct.unpack(">QIIH", packet[1:19])
+        assert len(packet) == 19 + nlen, packet
+        return peer_flags, challenge, creation, packet[19:].decode("latin-1")
+
+    async def handshake_as_initiator(
+        self, name: str, cookie: str = COOKIE, name_tail: bytes = b""
+    ) -> tuple[int, int, str]:
+        """Play ``pending_up_md5`` up to the ack; the node's flags, creation
+        and name. ``name_tail`` is appended after the Name field."""
+        self.send(name_packet(name) + name_tail)
+        assert await self.recv() == b"sok"
+        peer_flags, challenge, creation, node_name = await self.recv_challenge()
+        my_challenge = 0x12345678
+        self.send(b"r" + struct.pack(">I", my_challenge) + digest(challenge, cookie))
+        assert await self.recv() == b"a" + digest(my_challenge, cookie)
+        return peer_flags, creation, node_name
+
+    async def handshake_as_acceptor(self, name: str, cookie: str = COOKIE) -> str:
+        """Play the accepting node up to the ack; the initiator's name."""
+        packet = await self.recv()
+        assert packet[:1] == b"N", packet
+        _flags, _creation, nlen = struct.unpack(">QIH", packet[1:15])
+        initiator = packet[15 : 15 + nlen].decode("latin-1")
+        self.send(b"sok")
+        my_challenge = 0x23456789
+        self.send(challenge_packet(name, my_challenge))
+        reply = await self.recv()
+        assert reply[:1] == b"r" and len(reply) == 21, reply
+        assert reply[5:] == digest(my_challenge, cookie)
+        (challenge,) = struct.unpack(">I", reply[1:5])
+        self.send(b"a" + digest(challenge, cookie))
+        return initiator
+
+
+# A listening socket registered in EPMD under a node name, as
+# erl_distribution_wb_SUITE:register_node does.
+class FakeNode:
+    def __init__(self) -> None:
+        self.name = unique_name("raw")
+        self.connections_: asyncio.Queue[RawPeer] = asyncio.Queue()
+        self.server_: asyncio.Server | None = None
+        self.epmd_: asyncio.StreamWriter | None = None
+
+    async def start(self, epmd_port: int, highest: int = 6, lowest: int = 6) -> None:
+        """Listen and register with ALIVE2_REQ (the EPMD connection stays
+        open, which keeps the registration)."""
+
+        async def accepted(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+            self.connections_.put_nowait(RawPeer(r, w))
+
+        self.server_ = await asyncio.start_server(accepted, "127.0.0.1", 0)
+        port = self.server_.sockets[0].getsockname()[1]
+        alive = self.name.split("@")[0].encode("latin-1")
+        request = (
+            struct.pack(">BHBBHHH", 120, port, 77, 0, highest, lowest, len(alive))
+            + alive
+            + struct.pack(">H", 0)
+        )
+        reader, self.epmd_ = await asyncio.open_connection("127.0.0.1", epmd_port)
+        self.epmd_.write(struct.pack(">H", len(request)) + request)
+        reply = await asyncio.wait_for(reader.readexactly(2), WAIT)
+        assert reply[0] in (118, 121) and reply[1] == 0, reply
+
+    async def accept(self) -> RawPeer:
+        """The next connection made to this node."""
+        return await asyncio.wait_for(self.connections_.get(), WAIT)
+
+    def stop(self) -> None:
+        if self.server_ is not None:
+            self.server_.close()
+        if self.epmd_ is not None:
+            self.epmd_.close()
+        while not self.connections_.empty():
+            self.connections_.get_nowait().close()

@@ -16,6 +16,17 @@ Unreleased
     `DFLAG_EXTENDED_REFERENCES`, `DFLAG_EXTENDED_PIDS_PORTS` and
     `DFLAG_HANDSHAKE_23` are the main ones; the old `DFLAG_EXT_REFS`,
     `DFLAG_EXT_PIDS_PORTS`, `DFLAGS_HANDSHAKE_23` remain as aliases.
+*   Distribution protocol version 5 (the `'n'` handshake of OTP 22 and
+    older) is no longer spoken; peers must be OTP 23 or newer.
+    `EPMDClient.query_node` returns `(host, port)` without a version, and
+    `DistClientProtocol` no longer takes `dist_vsn`.
+*   New module `pyrlang.dist_proto.handshake`: the handshake messages as
+    dataclasses with pure `encode_*`/`decode_*` functions.
+*   A malformed packet from a peer closes that connection with one log
+    line instead of raising out of the event loop callback; the node keeps
+    accepting connections. Node names in handshake messages are checked
+    (`name@host`) and bytes after the name are ignored.
+*   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
 
 0.7 (2018-09-11)
 ----------------

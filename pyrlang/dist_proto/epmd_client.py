@@ -64,6 +64,13 @@ def epmd_port() -> int:
     return port
 
 
+def _alive_name(name: str) -> bytes:
+    """The part of a node name before ``@`` as EPMD wants it: UTF-8 (OTP's
+    ``epmd`` refuses anything else; OTP itself only allows ``[0-9A-Za-z_-]``
+    there, see ``net_kernel:valid_name_head/1``)."""
+    return name.encode("utf-8")
+
+
 class EPMDClient(asyncio.Protocol):
     """An EPMD client connection which registers ourselves in EPMD and can
     do other queries.
@@ -187,7 +194,7 @@ class EPMDClient(asyncio.Protocol):
         extra0: str,
     ) -> bytes:
         extra = bytes(extra0, "latin1")
-        name = bytes(name0.split("@")[0], "utf8")
+        name = _alive_name(name0.split("@")[0])
 
         # Here let's tell EPMD that we've arrived, our protocols and our name
         msg1 = struct.pack(
@@ -228,15 +235,15 @@ class EPMDClient(asyncio.Protocol):
     @staticmethod
     async def query_node(
         node_name: str, port: Optional[int] = None
-    ) -> Optional[tuple[str, int, int]]:
+    ) -> Optional[tuple[str, int]]:
         """Query EPMD about the port to the given node.
 
         :param node_name: String with node "name@ip" or "name@hostname"
         :param port: EPMD port on that host; default from :py:func:`epmd_port`
-        :return: Host, port (where the node is) and distribution version, or None if not found
-        :rtype: Optional[Tuple[str, int]]
+        :return: Host and port (where the node is), or None if not found
         :throws EPMDClientError: if something is wrong with input
-        :throws EPMDConnectionError: if connection went wrong
+        :throws EPMDConnectionError: if connection went wrong, or the node
+            does not speak distribution protocol version 6 (OTP 23 and newer)
         """
         # Trim the host name/IP after the @ and resolve the DNS name
         if "@" not in node_name:
@@ -245,8 +252,7 @@ class EPMDClient(asyncio.Protocol):
         r_name, r_ip_or_hostname = node_name.split("@")
         r_ip = socket.gethostbyname(r_ip_or_hostname)
 
-        # not sure if latin-1 here
-        port_please2 = bytes([REQ_PORT_PLEASE2]) + bytes(r_name, "utf8")
+        port_please2 = bytes([REQ_PORT_PLEASE2]) + _alive_name(r_name)
 
         resp = await EPMDClient._fire_forget_query(
             r_ip, port_please2, epmd_port() if port is None else port
@@ -287,18 +293,14 @@ class EPMDClient(asyncio.Protocol):
         )
         if not version.dist_version_check(versions):
             raise EPMDConnectionError(
-                "Remote node %s supports protocol version %s and we " "support %s",
-                node_name,
-                versions,
-                version.DIST_VSN_PAIR,
+                "Remote node %s speaks distribution protocol versions %d..%d; "
+                "only version %d (OTP 23 and newer) is supported"
+                % (node_name, versions[1], versions[0], version.DIST_VSN_MAX)
             )
-
-        # Select max. distribution version common for both nodes
-        dist_vsn = min(versions[0], version.DIST_VSN_MAX)
 
         # ignore node name and extra
 
-        return r_ip, r_port, dist_vsn
+        return r_ip, r_port
 
     @staticmethod
     async def _fire_forget_query(ip: str, query: bytes, port: int) -> bytes:

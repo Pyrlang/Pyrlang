@@ -16,8 +16,10 @@
 protocol
 """
 
-DIST_VSN_MAX = 6  # optional since OTP-23, made mandatory in OTP-25
-DIST_VSN_MIN = 5  # nodes older than OTP-23 down to ancient R6B
+# Version 6 came with OTP 23 and is the only one since OTP 25 (dist.hrl:
+# ERL_DIST_VER_LOW = ERL_DIST_VER_HIGH = 6). Version 5 is not supported.
+DIST_VSN_MAX = 6
+DIST_VSN_MIN = 6
 
 DIST_VSN_PAIR = (DIST_VSN_MAX, DIST_VSN_MIN)
 " Supported dist_proto protocol version (MAX,MIN). "

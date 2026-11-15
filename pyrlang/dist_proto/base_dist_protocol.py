@@ -117,12 +117,6 @@ class BaseDistProtocol(asyncio.Protocol):
         self.inbox_: asyncio.Queue[tuple[Any, ...]] = asyncio.Queue()
         """ Inbox is used to ask the connection to do something. """
 
-        self.dist_vsn_: Optional[int] = None
-        """ Protocol version range supported by the remote peer and us.
-            Erlang/OTP since R6B supports protocol version 5.
-            In OTP-23 protocol version 6 was added as optional,
-            which became mandatory in OTP-25. """
-
         self.peer_flags_ = 0
         self.peer_name_: Optional[str] = None
         self.my_challenge_: Optional[int] = None
@@ -157,8 +151,15 @@ class BaseDistProtocol(asyncio.Protocol):
     def data_received(self, data: bytes) -> None:
         self._last_interaction = time.time()
         self.unconsumed_data_ += data
-        while self._data_received_inner():
-            pass  # rerun inner until we have nothing more to do
+        try:
+            while self._data_received_inner():
+                pass  # rerun inner until we have nothing more to do
+        except DistributionError as e:
+            # Bytes from the network are untrusted: a bad packet ends this
+            # connection only (the error itself is logged where it is raised).
+            LOG.error("Closing the connection with %s: %s", self.peer_name_, e)
+            self.unconsumed_data_ = b""
+            self.destroy()
 
     def _data_received_inner(self) -> bool:
         if len(self.unconsumed_data_) < self.packet_len_size_:
@@ -204,7 +205,10 @@ class BaseDistProtocol(asyncio.Protocol):
 
         if self.peer_name_ is not None:
             # self._inform_local_node(("node_disconnected", self.peer_name_))
-            n = self.node_db.get(self.node_name_)
+            try:
+                n = self.node_db.get(self.node_name_)
+            except AttributeError:
+                return  # the node was destroyed before its connections closed
             # Pre-existing bug: dist_nodes_ is keyed by peer name, not address.
             n.unregister_dist_node(self.addr_)  # type: ignore[arg-type]
 
