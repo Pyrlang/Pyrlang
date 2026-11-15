@@ -165,6 +165,7 @@ DEFAULT_DFLAGS = (
     | DFLAG_SEND_SENDER
     | DFLAG_EXIT_PAYLOAD
     | DFLAG_ALIAS
+    | DFLAG_ALTACT_SIG
 )
 """ Default flags value represents current Pyrlang library features
     as a combination of feature bits.

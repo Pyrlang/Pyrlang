@@ -76,6 +76,18 @@ BAD_CONTROL: dict[str, tuple[Any, Any]] = {
     "unlink_id_atom": ((35, Atom("one"), PID, LOCAL), None),
     "unlink_id_from_atom": ((35, 1, Atom("x"), LOCAL), None),
     "unlink_id_ack_bool": ((36, True, PID, LOCAL), None),
+    # ALTACT_SIG_SEND (OTP 28), as dist.c checks it
+    "altact_arity_3": ((37, 0, PID), 1),
+    "altact_flags_negative": ((37, -1, PID, LOCAL), 1),
+    "altact_flags_atom": ((37, Atom("prio"), PID, LOCAL), 1),
+    "altact_from_atom": ((37, 0, Atom("x"), LOCAL), 1),
+    "altact_token_missing": ((37, 2, PID, LOCAL), 1),
+    "altact_alias_and_name": ((37, 4 | 8, PID, REF), 1),
+    "altact_alias_is_pid": ((37, 4, PID, LOCAL), 1),
+    "altact_name_is_pid": ((37, 8, PID, LOCAL), 1),
+    "altact_pid_is_ref": ((37, 0, PID, REF), 1),
+    "altact_pid_is_atom": ((37, 16, PID, Atom("box")), Atom("reason")),
+    "altact_without_data": ((37, 0, PID, LOCAL), None),
     # A message where there cannot be one, none where there must be one
     "link_with_message": ((1, PID, LOCAL), Atom("extra")),
     "exit_with_message": ((3, PID, LOCAL, Atom("normal")), Atom("extra")),

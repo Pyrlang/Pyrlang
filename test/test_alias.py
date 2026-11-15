@@ -38,8 +38,8 @@ def control_numbers(caplog: pytest.LogCaptureFixture) -> set[int]:
 
 def alias_number(otp: Otp) -> int:
     """The control message a release uses for a message to our alias:
-    ALIAS_SEND (33)."""
-    return 33
+    ALTACT_SIG_SEND (37) since OTP 28, ALIAS_SEND (33) before."""
+    return 37 if otp.major >= 28 else 33
 
 
 async def _next(box: Mailbox) -> Any:

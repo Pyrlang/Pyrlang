@@ -51,10 +51,10 @@ gone.
   beyond that.
 - **Not every optional flag is advertised.**
   Besides them `DEFAULT_DFLAGS` has `DFLAG_SEND_SENDER` and
-  `DFLAG_EXIT_PAYLOAD` and `DFLAG_ALIAS`, but no `DFLAG_SPAWN`,
-  `DFLAG_FRAGMENTS`, `DFLAG_DIST_HDR_ATOM_CACHE`, `DFLAG_ALTACT_SIG` or
+  `DFLAG_EXIT_PAYLOAD`, `DFLAG_ALIAS` and `DFLAG_ALTACT_SIG`, but no
+  `DFLAG_SPAWN`, `DFLAG_FRAGMENTS`, `DFLAG_DIST_HDR_ATOM_CACHE` or
   `DFLAG_NATIVE_RECORDS`; each comes with the plan step that implements it
-  (PYRL-14 to PYRL-17).
+  (PYRL-15 to PYRL-17).
 
 ## Connected nodes
 
@@ -80,6 +80,15 @@ gone.
   running node (`net_kernel:set_net_ticktime/1,2`); Pyrlang takes
   `Node(net_ticktime=...)` once. A peer is given up after 1.0–1.25 tick
   times of silence, as in OTP with intensity 4.
+
+- **Priority is not kept.** A priority message (`erlang:send(Dest, Msg,
+  [priority])`, OTP 28) or priority exit signal is taken like an ordinary
+  one: Python processes have no priority aliases and no way to overtake
+  queued messages. Example: three priority messages to a pid, a name and
+  an alias arrive in the order sent, behind whatever was sent before.
+- **An exit signal to an alias or a name is acted on.** `ALTACT_SIG_SEND`
+  with the exit flag ends the process behind `To` whether `To` is a pid,
+  an active alias or a registered name, with any priority.
 
 ## Aliases
 

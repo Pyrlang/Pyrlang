@@ -96,6 +96,10 @@ Unreleased
     `Node.send` and Erlang's `!` accept as a destination until
     `Process.unalias(ref)` or the process exits; `Node.send` also sends to
     aliases of Erlang processes. `DFLAG_ALIAS` is advertised.
+*   Alternate action signals of OTP 28 (`ALTACT_SIG_SEND`): alias and
+    priority messages and priority exit signals from OTP 28+ are received
+    (priority itself is not kept), and messages to aliases are sent in this
+    form to peers that have it. `DFLAG_ALTACT_SIG` is advertised.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
 
 0.7 (2018-09-11)

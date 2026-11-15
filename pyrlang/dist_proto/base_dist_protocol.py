@@ -27,6 +27,7 @@ from term.reference import Reference
 from pyrlang.dist_proto import control, handshake
 from pyrlang.dist_proto.flags import (
     DFLAG_ALIAS,
+    DFLAG_ALTACT_SIG,
     DFLAG_EXIT_PAYLOAD,
     DFLAG_SEND_SENDER,
 )
@@ -364,9 +365,11 @@ class BaseDistProtocol(asyncio.Protocol):
                 n.on_link_exit(from_pid, to_pid, reason)
 
         elif ctrl_msg_type == CONTROL_TERM_EXIT2:
-            # exit/2 called on the other node
-            _, from_pid, to_pid, reason = control_term
-            if to_pid.is_local_to(n):
+            # exit/2 called on the other node. As an alternate action
+            # signal it may be addressed to an alias or a name.
+            _, from_pid, to, reason = control_term
+            to_pid = n.local_pid_of(to)
+            if to_pid is not None:
                 n.exit_process(from_pid, to_pid, reason)
 
         elif ctrl_msg_type == CONTROL_TERM_MONITOR_P_EXIT:
@@ -495,6 +498,10 @@ class BaseDistProtocol(asyncio.Protocol):
         if isinstance(dst, Atom):
             return CONTROL_TERM_REG_SEND, from_pid, Atom(""), dst
         if isinstance(dst, Reference):
+            if self.peer_flags_ & DFLAG_ALTACT_SIG:
+                # OTP 28+; ALIAS_SEND is to be removed in OTP 30.
+                flags = control.ALTACT_SIG_FLG_ALIAS
+                return control.ALTACT_SIG_SEND, flags, from_pid, dst
             if self.peer_flags_ & DFLAG_ALIAS:
                 return control.ALIAS_SEND, from_pid, dst
             return None

@@ -253,6 +253,18 @@ class Node:
 
         return None
 
+    def local_pid_of(self, dest: Union[Atom, Pid, Reference]) -> Optional[Pid]:
+        """The pid on this node that ``dest`` stands for: a pid of this node
+        itself, a registered name or an active alias. None for anything else.
+        """
+        if isinstance(dest, Pid):
+            return dest if dest.is_local_to(self) else None
+        if isinstance(dest, Atom):
+            return self.reg_names_.get(dest)
+        if isinstance(dest, Reference):
+            return self.aliases_.get(dest)
+        return None
+
     def where_is(self, ident: Union[Atom, Pid]) -> Pid:
         """Look up a registered name or pid.
 

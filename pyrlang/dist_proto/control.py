@@ -55,6 +55,15 @@ ALIAS_SEND = 33  # OTP 24 (DFLAG_ALIAS): a message to a process alias
 ALIAS_SEND_TT = 34
 UNLINK_ID = 35  # OTP 23.3, mandatory since OTP 26 (DFLAG_UNLINK_ID)
 UNLINK_ID_ACK = 36
+ALTACT_SIG_SEND = 37  # OTP 28 (DFLAG_ALTACT_SIG): alternate action signals
+
+# Bits of the Flags element of ALTACT_SIG_SEND (OTP 28); other bits are
+# reserved and ignored.
+ALTACT_SIG_FLG_PRIO = 1  # a priority signal
+ALTACT_SIG_FLG_TOKEN = 2  # the control tuple has a trace token as element 5
+ALTACT_SIG_FLG_ALIAS = 4  # To is a reference (a process alias)
+ALTACT_SIG_FLG_NAME = 8  # To is an atom (a registered name)
+ALTACT_SIG_FLG_EXIT = 16  # an exit signal; a message otherwise
 
 # Largest unlink id; ids start at 1.
 _MAX_UNLINK_ID = (1 << 64) - 1
@@ -123,6 +132,39 @@ _SHAPES: dict[int, _Shape] = {
     UNLINK_ID_ACK: _Shape("UNLINK_ID_ACK", (_unlink_id, _pid, _pid)),
 }
 
+
+def _check_altact(control: tuple[Any, ...]) -> None:
+    """``{37, Flags, SenderPid, To}`` or ``{37, Flags, SenderPid, To, Token}``
+    as dist.c of OTP 29 checks it: the tuple may grow, unknown flag bits
+    are ignored, and what ``To`` must be follows from the flags."""
+    if len(control) < 4:
+        raise DistributionError(
+            "ALTACT_SIG_SEND has 4 elements or more, got %d" % len(control)
+        )
+    flags, sender, to = control[1], control[2], control[3]
+    if type(flags) is not int or flags < 0:
+        raise DistributionError("ALTACT_SIG_SEND: the flags are %r" % (flags,))
+    if not isinstance(sender, Pid):
+        raise DistributionError(
+            "ALTACT_SIG_SEND: the sender is a %s" % type(sender).__name__
+        )
+    if flags & ALTACT_SIG_FLG_TOKEN and len(control) < 5:
+        raise DistributionError("ALTACT_SIG_SEND: the token is missing")
+    if flags & ALTACT_SIG_FLG_ALIAS:
+        wanted: type = Reference
+        if flags & ALTACT_SIG_FLG_NAME:
+            raise DistributionError("ALTACT_SIG_SEND: both to an alias and a name")
+    elif flags & ALTACT_SIG_FLG_NAME:
+        wanted = Atom
+    else:
+        wanted = Pid
+    if not isinstance(to, wanted):
+        raise DistributionError(
+            "ALTACT_SIG_SEND with flags %d: the receiver is a %s"
+            % (flags & 0xFF, type(to).__name__)
+        )
+
+
 # Control messages of the protocol that this node does not act on: a peer
 # may send them without us having asked (group leaders) or they belong to
 # flags we do not advertise. They are logged and dropped.
@@ -133,7 +175,6 @@ NOT_HANDLED: dict[int, str] = {
     30: "SPAWN_REQUEST_TT",
     31: "SPAWN_REPLY",
     32: "SPAWN_REPLY_TT",
-    37: "ALTACT_SIG_SEND",
 }
 
 
@@ -173,11 +214,24 @@ def plain_form(control: tuple[Any, ...], message: Any) -> tuple[tuple[Any, ...],
     """A checked control message and its payload reduced to the few forms
     the node acts on: an exit reason sent as payload goes back into the
     control tuple (24-28 become ``EXIT``, ``EXIT2``, ``MONITOR_P_EXIT``),
-    and trace tokens are dropped (see :py:func:`without_token`).
+    trace tokens are dropped (see :py:func:`without_token`), and an
+    alternate action signal (37) becomes the send or ``EXIT2`` it stands
+    for; its priority is dropped, and the receiver of such an ``EXIT2``
+    may be an alias or a name.
 
     :return: control message, and the message or None
     """
     number = control[0]
+    if number == ALTACT_SIG_SEND:  # {37, Flags, SenderPid, To[, Token]}
+        flags, sender, to = control[1], control[2], control[3]
+        if flags & ALTACT_SIG_FLG_EXIT:
+            # Like exit/2, but To may also be an alias or a name.
+            return (EXIT2, sender, to, message), None
+        if flags & ALTACT_SIG_FLG_ALIAS:
+            return (ALIAS_SEND, sender, to), message
+        if flags & ALTACT_SIG_FLG_NAME:
+            return (REG_SEND, sender, Atom(""), to), message
+        return (SEND_SENDER, sender, to), message
     if number in (PAYLOAD_EXIT, PAYLOAD_EXIT_TT):  # {24|25, From, To[, Token]}
         return (EXIT, control[1], control[2], message), None
     if number in (PAYLOAD_EXIT2, PAYLOAD_EXIT2_TT):  # {26|27, From, To[, Token]}
@@ -219,6 +273,11 @@ def check_control(control: Any, has_payload: bool) -> bool:
     number = control[0]
     if type(number) is not int:
         raise DistributionError("A control message must start with its number")
+    if number == ALTACT_SIG_SEND:
+        _check_altact(control)
+        if not has_payload:
+            raise DistributionError("ALTACT_SIG_SEND needs its data after it")
+        return True
     shape = _SHAPES.get(number)
     if shape is None:
         if number in NOT_HANDLED:
@@ -267,6 +326,12 @@ __all__ = [
     "ALIAS_SEND_TT",
     "UNLINK_ID",
     "UNLINK_ID_ACK",
+    "ALTACT_SIG_SEND",
+    "ALTACT_SIG_FLG_PRIO",
+    "ALTACT_SIG_FLG_TOKEN",
+    "ALTACT_SIG_FLG_ALIAS",
+    "ALTACT_SIG_FLG_NAME",
+    "ALTACT_SIG_FLG_EXIT",
     "NOT_HANDLED",
     "plain_form",
     "without_token",
