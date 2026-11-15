@@ -1,5 +1,7 @@
 Unreleased
 ----------
+*   Python 3.11 or newer is required (`requires-python` said 3.7; the code
+    needed 3.9 already).
 *   `Node` must be created inside a running asyncio loop (it uses
     `asyncio.get_running_loop()`; `get_event_loop()` raises on Python 3.14).
 *   The EPMD client honours `ERL_EPMD_PORT` like `erl`; `EPMDClient` and
