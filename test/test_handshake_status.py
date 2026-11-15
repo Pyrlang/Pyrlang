@@ -20,7 +20,6 @@ from conftest import (
     Mailbox,
     Otp,
     unique_name,
-    xfail_from_otp_26,
 )
 from raw_peer import PEER_FLAGS, FakeNode, RawPeer, challenge_packet, name_packet
 from term import Atom
@@ -416,7 +415,6 @@ async def test_same_node_name_connects_twice(
     """A second Erlang node with the name of a connected one (it does not
     listen, so EPMD does not refuse it) is told ``alive``, answers ``true``
     and takes the connection over."""
-    xfail_from_otp_26(otp, request)
     ping = "net_adm:ping('%s')." % py_node.node_name_
     assert await asyncio.to_thread(erl_node.eval, ping) == "pong", erl_node.log()
 
@@ -448,7 +446,6 @@ async def test_both_sides_connect_at_once(
 ) -> None:
     """Erlang pings Pyrlang while Pyrlang sends to Erlang: whichever
     connection survives, both get their answer."""
-    xfail_from_otp_26(otp, request)
     erl_node.eval(ECHO)
     mailbox = Mailbox()
     ping = asyncio.to_thread(erl_node.eval, "net_adm:ping('%s')." % py_node.node_name_)
@@ -465,8 +462,7 @@ async def test_both_sides_connect_at_once(
 
 @pytest.mark.asyncio
 async def test_wrong_cookie(erl_nodes: ErlNodes, py_node: Node) -> None:
-    """A node with another cookie gets no connection, in either direction.
-    (OTP 26-29 refuse Pyrlang before the cookie matters, until PYRL-08.)"""
+    """A node with another cookie gets no connection, in either direction."""
     stranger = await asyncio.to_thread(erl_nodes.start, None, "ANOTHER_COOKIE")
     ping = "net_adm:ping('%s')." % py_node.node_name_
     assert await asyncio.to_thread(stranger.eval, ping) == "pang", stranger.log()

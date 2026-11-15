@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
-from conftest import TIMEOUT, ErlNode, Mailbox, Otp, xfail_from_otp_26
+from conftest import TIMEOUT, ErlNode, Mailbox, Otp
 from raw_peer import FakeNode, RawPeer, challenge_packet, name_packet
 from term import Atom
 
@@ -146,7 +146,6 @@ async def test_latin1_cookie(
     otp: Otp, erl_node: ErlNode, py_node: Node, request: pytest.FixtureRequest
 ) -> None:
     """A cookie with characters above 127 works in both directions."""
-    xfail_from_otp_26(otp, request)
     erl_node.eval("erlang:set_cookie(node(), 'caf\\x{e9} \\x{ff}').")
     erl_node.eval(
         "register(echo, spawn(fun Loop() -> "

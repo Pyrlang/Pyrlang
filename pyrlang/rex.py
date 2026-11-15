@@ -25,6 +25,10 @@ from pyrlang.gen.gen_server import GenServer
 LOG = logging.getLogger(__name__)
 
 
+# First element of the gen_server calls rex executes.
+_CALLS = (Atom("call"), Atom("block_call"))
+
+
 class Rex(GenServer):
     def __init__(self) -> None:
         super().__init__()
@@ -33,7 +37,11 @@ class Rex(GenServer):
     # RPC results are whatever the called Python function returns, hence Any.
     @call(1, pattern_match.always_match)
     async def handle_call(self, msg: Any) -> Any:
-        if type(msg) != tuple or len(msg) != 5 or msg[0] != Atom("call"):
+        # {call, M, F, A, GroupLeader} is what gen_server:call({rex, Node}, ...)
+        # callers and old nodes send, {block_call, ...} is rpc:block_call/4.
+        # rpc:call/4 does not come here: since OTP 23 it is erpc, which needs
+        # spawn requests (DFLAG_SPAWN).
+        if type(msg) != tuple or len(msg) != 5 or msg[0] not in _CALLS:
             LOG.error("rex unknown call msg: %s", msg)
             return
         return act_on_msg(msg)
@@ -47,10 +55,12 @@ class Rex(GenServer):
 
     @info(1, pattern_match.always_match)
     async def handle_info(self, msg: Any) -> None:
-        # For {Pid, 'features_request'} we reply with {features_reply, node(), [erpc]}
+        # {Pid, features_request}: OTP's rex asks what this one can do. The
+        # only feature there is, erpc, needs spawn requests, which we lack.
         if type(msg) == tuple and len(msg) == 2 and msg[1] == Atom("features_request"):
             node = self.get_node()
-            reply = (Atom("features_reply"), node.node_name_, [Atom("erpc")])
+            no_features: list[Atom] = []
+            reply = (Atom("features_reply"), Atom(node.node_name_), no_features)
             sender = msg[0]
             LOG.info(f"Responding to {sender} with features {reply}")
             return await node.send(None, sender, reply)
@@ -63,6 +73,10 @@ def act_on_msg(msg: tuple[Any, ...]) -> Any:
     mod = msg[1]
     fun = msg[2]
     args = msg[3]
+    # The argument list is a list even when Erlang wrote it as a string
+    # ([12, 18] travels as STRING_EXT and is decoded as a str).
+    if isinstance(args, str):
+        args = [ord(c) for c in args]
     return execute(mod, fun, args)
 
 

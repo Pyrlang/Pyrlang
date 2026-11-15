@@ -49,10 +49,26 @@ gone.
 - **Simultaneous connect compares node names as Python strings,** OTP as
   atoms. Same order for ASCII names (all OTP can create); unverified
   beyond that.
-- **`DFLAG_V4_NC` is not sent yet.** It and `DFLAG_MANDATORY_25_DIGEST`
-  are missing from the flags Pyrlang advertises, so OTP 26–29 answer
-  `not_allowed` ("cannot handle ["V4_NC"]"); only OTP 25 connects. Fixed by
-  plan step PYRL-08.
+- **Only the mandatory flags and the two monitor flags are advertised.**
+  `DEFAULT_DFLAGS` has no `DFLAG_SPAWN`, `DFLAG_ALIAS`, `DFLAG_EXIT_PAYLOAD`,
+  `DFLAG_FRAGMENTS`, `DFLAG_DIST_HDR_ATOM_CACHE`, `DFLAG_SEND_SENDER`,
+  `DFLAG_ALTACT_SIG` or `DFLAG_NATIVE_RECORDS`; each comes with the plan
+  step that implements it (PYRL-11 to PYRL-17).
+
+## Remote calls
+
+- **`rpc:call/4,5` and `erpc` answer `{badrpc,notsup}`.** Since OTP 23 they
+  spawn `erpc:execute_call/4` on the target with a spawn request
+  (`DFLAG_SPAWN`), which Pyrlang does not have (plan step PYRL-15). What
+  works: `rpc:block_call(Py, math, gcd, [12, 18])` → `6`, and
+  `gen_server:call({rex, Py}, {call, M, F, A, group_leader()})`. `py.erl`
+  starts its notebook with `rpc:call`, so it is affected.
+- **`rex` reports no features.** OTP's `rex` answers `features_request`
+  with `[erpc]`; Pyrlang's with `[]` (it answered `[erpc]` without having
+  it).
+- **Module and function are Python names.** `rpc:block_call(Py, 'os.path',
+  basename, [<<"/a/b">>])` imports `os.path` and calls `basename`. An
+  exception comes back as `{<<"TypeError">>, #{...}}`, not as `{badrpc, _}`.
 
 ## Links and exit signals
 
@@ -60,6 +76,9 @@ gone.
   with the reason of the exit signal (any reason but `normal`). Example: an
   Erlang process linked to a `Process` does `exit(boom)` → the `Process`
   exits with `boom`; it cannot receive `{'EXIT', Pid, boom}` instead.
+- **A monitor is answered with `MONITOR_P_EXIT` only towards other nodes;**
+  a Python process that monitors gets the `DOWN` tuple as a message, there
+  being no monitor signal inside Pyrlang.
 - **Monitors are not told about a lost connection.** OTP delivers `DOWN`
   with reason `noconnection` for monitors over a connection that goes
   down; Pyrlang does this for links only.

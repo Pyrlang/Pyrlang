@@ -33,6 +33,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
+from term import Atom, Pid
 
 from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.node import Node
@@ -40,7 +41,8 @@ from pyrlang.process import Process
 
 # The workspace root holds tools/otp-matrix.sh; this repository is one level down.
 MATRIX_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "otp-matrix.sh"
-EVALUATOR_SRC = Path(__file__).parent / "erl" / "py_eval.erl"
+# Erlang modules the tests' nodes load: py_eval, py_interop.
+ERL_SOURCES = sorted((Path(__file__).parent / "erl").glob("*.erl"))
 
 # Cookie shared by every node of a test.
 COOKIE = "PYRLANG_TEST_COOKIE"
@@ -170,7 +172,7 @@ def otp(
         stdin=subprocess.DEVNULL,
     )
     subprocess.run(
-        [probe.tool("erlc"), "-o", str(beam_dir), str(EVALUATOR_SRC)],
+        [probe.tool("erlc"), "-o", str(beam_dir)] + [str(s) for s in ERL_SOURCES],
         check=True,
         timeout=TIMEOUT,
     )
@@ -373,17 +375,6 @@ async def py_node(
         node.destroy()
 
 
-def xfail_from_otp_26(otp: Otp, request: pytest.FixtureRequest) -> None:
-    """OTP 26 and newer refuse Pyrlang's handshake until PYRL-08."""
-    if otp.major >= 26:
-        request.applymarker(
-            pytest.mark.xfail(
-                strict=True,
-                reason="PYRL-08: OTP %d needs DFLAG_V4_NC" % otp.major,
-            )
-        )
-
-
 # A Pyrlang process whose messages a test can await.
 class Mailbox(Process):
     def __init__(self) -> None:
@@ -392,3 +383,89 @@ class Mailbox(Process):
 
     def handle_one_inbox_message(self, msg: Any) -> None:
         self.messages_.put_nowait(msg)
+
+
+# Erlang: the next trapped exit as {Pid, Reason}, or `none` after a moment.
+NEXT_EXIT = "receive {'EXIT', P_, R_} -> {P_, R_} after %d -> none end."
+
+
+async def eventually(check: Any, what: str) -> None:
+    """Wait until ``check()`` is true."""
+    deadline = asyncio.get_running_loop().time() + TIMEOUT
+    while not check():
+        assert asyncio.get_running_loop().time() < deadline, what
+        await asyncio.sleep(0.02)
+
+
+# The two ends of a test: a Python process and the Erlang process that
+# evaluates (it traps exits), each knowing the other's pid.
+class Pair:
+    def __init__(self, node: Node, erl_node: ErlNode) -> None:
+        self.node = node
+        self.erl = erl_node
+        self.proc = Process(passive=True)
+        self.down: Mailbox = Mailbox()  # gets the DOWN message of proc
+        self.inbox: Mailbox = Mailbox()  # registered as `meet`
+        self.erl_pid: Pid = self.proc.pid_  # replaced in meet()
+
+    async def erl_pid_of(self, expr: str) -> Pid:
+        """The pid an Erlang expression (a bound variable) evaluates to."""
+        await self.eval("{meet, '%s'} ! %s, ok." % (self.node.node_name_, expr))
+        pid: Pid = await asyncio.wait_for(self.inbox.messages_.get(), TIMEOUT)
+        return pid
+
+    async def meet(self) -> None:
+        """Connect the nodes and exchange the pids: Erlang binds ``Py``."""
+        self.node.register_name(self.inbox, Atom("meet"))
+        self.node.monitor_process(origin_pid=self.down.pid_, target=self.proc.pid_)
+        ping = await self.eval("net_adm:ping('%s')." % self.node.node_name_)
+        assert ping == "pong", self.erl.log()
+        await self.eval("process_flag(trap_exit, true).")
+        self.erl_pid = await self.erl_pid_of("self()")
+        await self.node.send(sender=None, receiver=self.erl_pid, message=self.proc.pid_)
+        await self.eval("Py = receive P0 when is_pid(P0) -> P0 after 5000 -> no end.")
+
+    async def eval(self, expr: str) -> str:
+        return await asyncio.to_thread(self.erl.eval, expr)
+
+    async def erl_linked(self, pid_var: str = "Py") -> bool:
+        """Whether the evaluating Erlang process is linked to ``pid_var``."""
+        links = "lists:member(%s, element(2, process_info(self(), links)))."
+        return await self.eval(links % pid_var) == "true"
+
+    async def eval_becomes(self, expr: str, wanted: str) -> None:
+        """Evaluate ``expr`` until it gives ``wanted``."""
+        deadline = asyncio.get_running_loop().time() + TIMEOUT
+        while await self.eval(expr) != wanted:
+            assert asyncio.get_running_loop().time() < deadline, self.erl.log()
+            await asyncio.sleep(0.05)
+
+    async def erl_linked_becomes(self, wanted: bool) -> None:
+        links = "lists:member(Py, element(2, process_info(self(), links)))."
+        await self.eval_becomes(links, "true" if wanted else "false")
+
+    async def py_linked_becomes(self, wanted: bool) -> None:
+        await eventually(
+            lambda: (self.erl_pid in self.proc.links()) == wanted,
+            "Python links: %s" % self.proc.links(),
+        )
+
+    async def next_exit(self, wait_ms: int = 5000) -> str:
+        """The next exit signal the Erlang process trapped, as text."""
+        return await self.eval(NEXT_EXIT % wait_ms)
+
+    async def py_exit_reason(self) -> Any:
+        """The reason the Python process exited with (from its monitor)."""
+        down = await asyncio.wait_for(self.down.messages_.get(), TIMEOUT)
+        assert down[0] == Atom("DOWN") and down[3] == self.proc.pid_, down
+        return down[4]
+
+    def py_alive(self) -> bool:
+        return self.node.where_is_process(self.proc.pid_) is not None
+
+
+@pytest.fixture
+def pair(
+    otp: Otp, erl_node: ErlNode, py_node: Node, request: pytest.FixtureRequest
+) -> Pair:
+    return Pair(py_node, erl_node)

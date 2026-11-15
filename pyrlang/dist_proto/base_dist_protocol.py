@@ -303,14 +303,14 @@ class BaseDistProtocol(asyncio.Protocol):
 
         elif ctrl_msg_type == CONTROL_TERM_MONITOR_P:
             _, sender, target, ref = control_term
-            from pyrlang.errors import ProcessNotFoundError
+            from pyrlang.errors import BadArgError, ProcessNotFoundError
 
             try:
-                return n.monitor_process(  # type: ignore[return-value]  # unused result
-                    origin_pid=sender, target=target, ref=ref
-                )
-            except ProcessNotFoundError:
-                pass
+                n.monitor_process(origin_pid=sender, target=target, ref=ref)
+            except (ProcessNotFoundError, BadArgError):
+                # No such process (or registered name): the monitor fires at
+                # once with reason noproc, as on an Erlang node.
+                n.send_monitor_exit(target, sender, ref, Atom("noproc"))
 
         elif ctrl_msg_type == CONTROL_TERM_DEMONITOR_P:
             _, sender, target, ref = control_term

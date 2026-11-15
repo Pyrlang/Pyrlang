@@ -332,8 +332,21 @@ class Process:
         """
         node = self.get_node()
         for monitor_ref, monitor_owner in self._monitored_by.items():
-            down_msg = (Atom("DOWN"), monitor_ref, Atom("process"), self.pid_, reason)
-            node.send_nowait(sender=self.pid_, receiver=monitor_owner, message=down_msg)
+            if monitor_owner.is_local_to(node):
+                down_msg = (
+                    Atom("DOWN"),
+                    monitor_ref,
+                    Atom("process"),
+                    self.pid_,
+                    reason,
+                )
+                node.send_nowait(
+                    sender=self.pid_, receiver=monitor_owner, message=down_msg
+                )
+            else:
+                # The other node makes the DOWN message from MONITOR_P_EXIT
+                # and ends its monitor; a plain message would do neither.
+                node.send_monitor_exit(self.pid_, monitor_owner, monitor_ref, reason)
 
     def _trigger_links(self, reason: Any) -> None:
         """Send the exit signal to the linked processes ('normal' too: it

@@ -7,7 +7,7 @@ import asyncio
 import time
 
 import pytest
-from conftest import COOKIE, TIMEOUT, ErlNode, Mailbox, Otp, xfail_from_otp_26
+from conftest import COOKIE, TIMEOUT, ErlNode, Mailbox, Otp
 from raw_peer import FakeNode, RawPeer
 from term import Atom
 
@@ -49,7 +49,6 @@ async def test_system_pids_have_the_node_creation(
 ) -> None:
     """``rex`` and ``net_kernel`` exist before EPMD answered; their pids and
     a later one carry the same non-zero creation, the one of the handshake."""
-    xfail_from_otp_26(otp, request)
     erl_node.eval(INSPECT)
     pids = [
         py_node.where_is(Atom("rex")),
@@ -67,7 +66,6 @@ async def test_system_pids_have_the_node_creation(
 async def test_many_pids_are_distinct(
     otp: Otp, erl_node: ErlNode, py_node: Node, request: pytest.FixtureRequest
 ) -> None:
-    xfail_from_otp_26(otp, request)
     erl_node.eval(INSPECT)
     processes = [Process(passive=True) for _ in range(1000)]
     seen, distinct = await _inspect(py_node, erl_node, [p.pid_ for p in processes])

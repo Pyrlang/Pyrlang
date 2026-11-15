@@ -1,13 +1,12 @@
 """Terms survive a trip from Erlang through Pyrlang and back.
 
-Run against every release of the OTP matrix; OTP 26 and newer refuse the
-handshake until PYRL-08.
+Run against every release of the OTP matrix.
 """
 
 import asyncio
 
 import pytest
-from conftest import TIMEOUT, ErlNode, Mailbox, Otp, xfail_from_otp_26
+from conftest import TIMEOUT, ErlNode, Mailbox, Otp
 from term import Atom, BitString
 
 from pyrlang.node import Node
@@ -21,7 +20,6 @@ async def test_bitstring_echo(
 ) -> None:
     """Bitstrings arrive as ``BitString`` and go back as the same bitstrings,
     not as tuples (TERM-20)."""
-    xfail_from_otp_26(otp, request)
     mailbox = Mailbox()
     py_node.register_name(mailbox, Atom("bits"))
     wait_ms = int(TIMEOUT * 1000)

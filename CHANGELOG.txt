@@ -60,6 +60,17 @@ Unreleased
     killing the linked process, and a process that exits normally still
     tells its remote links. When a connection is lost, processes linked
     over it exit with `noconnection`.
+*   **Pyrlang connects to Erlang/OTP 26, 27, 28 and 29** (and still to 25):
+    `DFLAG_V4_NC` and `DFLAG_MANDATORY_25_DIGEST` are advertised. Needs
+    pyrlang-term with `V4_PORT_EXT` and 5-word references.
+*   Fixed: an Erlang process monitoring a Python process got the `DOWN`
+    tuple as an ordinary message and its monitor stayed; it now gets
+    `MONITOR_P_EXIT`. Monitoring a Python process that does not exist
+    fires with `noproc` instead of never.
+*   `rex` also serves `rpc:block_call/4`. An argument list of small integers
+    (`[12, 18]`) reached the Python function as a string. `rex` no longer
+    claims the `erpc` feature: `rpc:call/4` needs spawn requests and
+    answers `{badrpc,notsup}` for now (use `rpc:block_call/4`).
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
 
 0.7 (2018-09-11)

@@ -690,6 +690,27 @@ class Node:
         )
         self._event_loop.create_task(exit_task)
 
+    def send_monitor_exit(
+        self, monitored: Union[Atom, Pid], owner: Pid, ref: Reference, reason: Any
+    ) -> None:
+        """Tell the remote ``owner`` of a monitor that ``monitored`` (a local
+        process, or the name it was monitored by) is down: MONITOR_P_EXIT."""
+        self._event_loop.create_task(
+            self._send_monitor_exit(monitored, owner, ref, reason)
+        )
+
+    async def _send_monitor_exit(
+        self, monitored: Union[Atom, Pid], owner: Pid, ref: Reference, reason: Any
+    ) -> None:
+        try:
+            await self.dist_command(
+                receiver_node=owner.node_name_,
+                message=("monitor_p_exit", monitored, owner, ref, reason),
+            )
+        except (NodeException, DistributionError) as e:
+            # The other node is gone; its monitor ended with 'noconnection'.
+            LOG.info("Monitor exit %s -> %s not sent: %s", monitored, owner, e)
+
     def send_link_exit_notification(
         self, sender: Optional[Pid], receiver: Pid, reason: Any
     ) -> None:
