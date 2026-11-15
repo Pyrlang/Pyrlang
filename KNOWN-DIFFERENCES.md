@@ -55,6 +55,19 @@ gone.
   `DFLAG_ALTACT_SIG` or `DFLAG_NATIVE_RECORDS`; each comes with the plan
   step that implements it (PYRL-11 to PYRL-17).
 
+## Connected nodes
+
+- **Messages sent with a trace token are dropped.** `SEND_TT` (12),
+  `REG_SEND_TT` (16) and the exit `_TT` variants are logged and ignored,
+  message included; OTP delivers them. Example: a process with a
+  `seq_trace` token sends to a Python process → nothing arrives (plan step
+  PYRL-11). `GROUP_LEADER` (7) is ignored too.
+- **A malformed packet always closes the connection at once.** OTP notices
+  some bad messages only when the receiving process looks at them
+  (`bad_dist_ext_size`); Pyrlang decodes every packet on arrival. Example:
+  a `REG_SEND` whose message is cut → the connection is closed, linked
+  processes get `noconnection`.
+
 ## Remote calls
 
 - **`rpc:call/4,5` and `erpc` answer `{badrpc,notsup}`.** Since OTP 23 they

@@ -24,7 +24,7 @@ from term import codec, util
 from term.atom import Atom
 from term.pid import Pid
 
-from pyrlang.dist_proto import handshake
+from pyrlang.dist_proto import control, handshake
 from pyrlang.errors import DistributionError
 from pyrlang.node_db import NodeDB
 
@@ -130,6 +130,9 @@ class BaseDistProtocol(asyncio.Protocol):
         self.transport_: Optional[asyncio.Transport] = None
         self.unconsumed_data_ = b""
 
+        self.signal_tasks_: set[asyncio.Task[None]] = set()
+        """ Running handlers of incoming control messages. """
+
         self.inbox_task_: Optional[asyncio.Task[None]] = None
         """ Runs listen_on_inbox while connected; cancelled on close. """
 
@@ -142,6 +145,9 @@ class BaseDistProtocol(asyncio.Protocol):
         if self.inbox_task_ is not None:
             self.inbox_task_.cancel()
             self.inbox_task_ = None
+        for task in self.signal_tasks_:
+            task.cancel()
+        self.signal_tasks_.clear()
         if self.transport_ is not None:
             self.transport_.close()
             self.transport_ = None
@@ -261,13 +267,10 @@ class BaseDistProtocol(asyncio.Protocol):
         self.transport_.write(msg)
 
     async def on_passthrough_message(self, control_term: Any, msg_term: Any) -> None:
-        """On incoming 'p' message with control and data, handle it.
-        :raises DistributionError: when 'p' message is not a tuple
+        """Act on a control message that ``control.check_control`` accepted
+        (so its number, arity and element types are right) and its message.
         """
-        LOG.info("Dist msg_t=%s; ctrl_t=%s", msg_term, control_term)
-
-        if type(control_term) != tuple:
-            raise DistributionError("In a 'p' message control term must be a tuple")
+        LOG.debug("Dist msg_t=%s; ctrl_t=%s", msg_term, control_term)
 
         ctrl_msg_type = control_term[0]
 
@@ -314,15 +317,12 @@ class BaseDistProtocol(asyncio.Protocol):
 
         elif ctrl_msg_type == CONTROL_TERM_DEMONITOR_P:
             _, sender, target, ref = control_term
-            from pyrlang.errors import ProcessNotFoundError
+            from pyrlang.errors import BadArgError, ProcessNotFoundError
 
             try:
-                # Pre-existing bug: the coroutine is returned, not awaited.
-                return n.demonitor_process(  # type: ignore[return-value]
-                    origin_pid=sender, target=target, ref=ref
-                )
-            except ProcessNotFoundError:
-                pass
+                await n.demonitor_process(origin_pid=sender, target=target, ref=ref)
+            except (ProcessNotFoundError, BadArgError):
+                pass  # the monitored process is gone already
 
         elif ctrl_msg_type == CONTROL_TERM_EXIT:
             # Exit signal due to a link
@@ -342,8 +342,15 @@ class BaseDistProtocol(asyncio.Protocol):
                 down_msg = (Atom("DOWN"), ref, Atom("process"), from_pid, reason)
                 await n.send(sender=from_pid, receiver=to_pid, message=down_msg)
 
-        else:
-            LOG.error("Unhandled 'p' message: %s; %s", control_term, msg_term)
+    def _signal_done(self, task: "asyncio.Task[None]") -> None:
+        """A control message handler ended: one log line if it failed."""
+        self.signal_tasks_.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            LOG.error(
+                "Handling a control message from %s failed: %r",
+                self.peer_name_,
+                task.exception(),
+            )
 
     async def listen_on_inbox(self) -> None:
         while True:
@@ -463,27 +470,27 @@ class BaseDistProtocol(asyncio.Protocol):
         if data == b"":
             return b""  # this was a keepalive
 
-        msg_type = chr(data[0])
-
-        if msg_type == "p":
-            LOG.debug(f"message data: {str(data)}")
-            control_term, tail = codec.binary_to_term(data[1:], _decode_options())
-
-            if tail != b"":
-                try:
-                    msg_term, tail = codec.binary_to_term(tail, _decode_options())
-                except codec.PyCodecError:
-                    # it's ok probably just another package waiting
-                    msg_term = None
-            else:
-                msg_term = None
-
-            asyncio.get_running_loop().create_task(
-                self.on_passthrough_message(control_term, msg_term)
+        # A packet is one control message and at most one message. Anything
+        # malformed raises DistributionError, which closes this connection
+        # (see data_received).
+        control_term, payload = control.split_packet(data, _decode_options)
+        if not control.check_control(control_term, payload is not None):
+            LOG.warning(
+                "Dropped %s from %s: not supported",
+                control.NOT_HANDLED[control_term[0]],
+                self.peer_name_,
             )
-            return tail
+            return b""
+        msg_term = None
+        if payload is not None:
+            msg_term = control.decode_payload(payload, _decode_options)
 
-        return self.raise_protocol_error("Unexpected dist message type: %s" % msg_type)
+        task = asyncio.get_running_loop().create_task(
+            self.on_passthrough_message(control_term, msg_term)
+        )
+        self.signal_tasks_.add(task)
+        task.add_done_callback(self._signal_done)
+        return b""
 
     def report_dist_connected(self) -> None:
         assert self.peer_name_ is not None

@@ -71,6 +71,12 @@ Unreleased
     (`[12, 18]`) reached the Python function as a string. `rex` no longer
     claims the `erpc` feature: `rpc:call/4` needs spawn requests and
     answers `{badrpc,notsup}` for now (use `rpc:block_call/4`).
+*   Control messages from a connected node are checked (number, arity,
+    element types, whether a message follows) before they are acted on. A
+    malformed or undecodable packet, or an unknown packet type, closes that
+    connection with one log line; it used to raise inside a background
+    task or be silently half-processed. New module
+    `pyrlang.dist_proto.control`.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
 
 0.7 (2018-09-11)
