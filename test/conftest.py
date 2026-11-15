@@ -145,19 +145,39 @@ class Otp:
         raise FileNotFoundError("%s not in %s" % (name, self.bin_dir))
 
 
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    """Tests marked ``stress`` run only when the ``-m`` expression names
+    ``stress``; otherwise they are deselected, not skipped."""
+    if "stress" in (config.option.markexpr or ""):
+        return
+    stress = [item for item in items if item.get_closest_marker("stress")]
+    if stress:
+        config.hook.pytest_deselected(items=stress)
+        items[:] = [item for item in items if not item.get_closest_marker("stress")]
+
+
 @pytest.fixture(scope="session", params=RELEASES, ids=[r.label for r in RELEASES])
 def otp(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> Otp:
     """One Erlang/OTP release of the matrix (see the module docstring)."""
     release: OtpRelease = request.param
+    beam_dir = tmp_path_factory.mktemp("beam-%s" % release.label)
+    return prepare_release(release, beam_dir, ERL_SOURCES)
+
+
+def prepare_release(release: OtpRelease, beam_dir: Path, sources: list[Path]) -> Otp:
+    """A usable release: its major version probed, ``sources`` compiled into
+    ``beam_dir`` with its ``erlc``. Fails (in WSL or with
+    ``PYRLANG_OTP_BINS``) or skips if the release is unusable."""
     if release.bin_dir is None:
         if IN_WSL or os.environ.get("PYRLANG_OTP_BINS"):
             pytest.fail(
                 "OTP release %s unusable: %s" % (release.label, release.problem)
             )
         pytest.skip(release.problem)
-    beam_dir = tmp_path_factory.mktemp("beam-%s" % release.label)
     probe = Otp(release.label, release.bin_dir, 0, beam_dir)
     out = subprocess.run(
         [
@@ -172,7 +192,7 @@ def otp(
         stdin=subprocess.DEVNULL,
     )
     subprocess.run(
-        [probe.tool("erlc"), "-o", str(beam_dir)] + [str(s) for s in ERL_SOURCES],
+        [probe.tool("erlc"), "-o", str(beam_dir)] + [str(s) for s in sources],
         check=True,
         timeout=TIMEOUT,
     )

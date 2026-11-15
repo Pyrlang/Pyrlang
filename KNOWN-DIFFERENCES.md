@@ -129,6 +129,15 @@ gone.
   running node (`net_kernel:set_net_ticktime/1,2`); Pyrlang takes
   `Node(net_ticktime=...)` once. A peer is given up after 1.0–1.25 tick
   times of silence, as in OTP with intensity 4.
+- **Signal order can break while a connection is being set up.** OTP
+  queues every signal to a node behind the pending connection. Pyrlang's
+  `Node.dist_command` waits for the setup before it queues, so a message
+  sent after the connection is up can overtake one that waited. Example:
+  `node.send_nowait(a, b_pid, "m1")` while node B is not connected yet,
+  then `await node.send(a, b_pid, "m2")` once the handshake has ended but
+  before the task of `m1` has run again: B gets `m2` first.
+  Why: found in PYRL-22 (its load tests connect the mesh before traffic);
+  fixed by PYRL-23.
 
 - **Priority is not kept.** A priority message (`erlang:send(Dest, Msg,
   [priority])`, OTP 28) or priority exit signal is taken like an ordinary
@@ -200,7 +209,8 @@ gone.
   being no monitor signal inside Pyrlang.
 - **Monitors are not told about a lost connection.** OTP delivers `DOWN`
   with reason `noconnection` for monitors over a connection that goes
-  down; Pyrlang does this for links only.
+  down; Pyrlang does this for links only. Why: not implemented yet;
+  PYRL-23.
 - **The obsolete `UNLINK` signal (4) is ignored,** as the protocol says
   for a node that advertises `DFLAG_UNLINK_ID`. OTP 25 (not 26+) would
   still act on it. Example: `{4, From, To}` → logged, the link stays.

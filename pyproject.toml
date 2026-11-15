@@ -59,6 +59,7 @@ extend_skip = ["docs"]
 testpaths = ["test"]
 markers = [
     "erlang: needs real Erlang/OTP nodes (test/conftest.py; run in WSL for the release matrix)",
+    "stress: load tests (test/test_stress.py); deselected unless -m names stress",
 ]
 asyncio_default_fixture_loop_scope = "function"
 

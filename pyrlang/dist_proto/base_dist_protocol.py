@@ -19,7 +19,7 @@ import logging
 import struct
 from typing import TYPE_CHECKING, Any, NoReturn, Optional, Tuple, Union
 
-from term import codec, util
+from term import codec
 from term.atom import Atom
 from term.pid import Pid
 from term.reference import Reference
@@ -143,7 +143,8 @@ class BaseDistProtocol(asyncio.Protocol):
         """ FSM state for the protocol state-machine. """
 
         self.transport_: Optional[asyncio.Transport] = None
-        self.unconsumed_data_ = b""
+        self.unconsumed_data_ = bytearray()
+        """ Received bytes that do not make a whole packet yet. """
 
         self.signal_tasks_: set[asyncio.Task[None]] = set()
         """ Running handlers of incoming control messages. """
@@ -178,7 +179,7 @@ class BaseDistProtocol(asyncio.Protocol):
     def destroy(self) -> None:
         """Close the connection; safe to call more than once."""
         self.state_ = self.DISCONNECTED
-        self.unconsumed_data_ = b""
+        self.unconsumed_data_ = bytearray()
         self.incoming_.clear()
         if self.tick_timer_ is not None:
             self.tick_timer_.cancel()
@@ -207,8 +208,7 @@ class BaseDistProtocol(asyncio.Protocol):
         self.received_since_tick_ = True
         self.unconsumed_data_ += data
         try:
-            while self._data_received_inner():
-                pass  # rerun inner until we have nothing more to do
+            self._consume_packets()
         except DistributionError as e:
             # Bytes from the network are untrusted: a bad packet ends this
             # connection only (the error itself is logged where it is raised).
@@ -220,39 +220,32 @@ class BaseDistProtocol(asyncio.Protocol):
         """The connection is being closed because of ``error``; overridden
         where someone waits for the handshake's outcome."""
 
-    def _data_received_inner(self) -> bool:
-        if self.transport_ is None:
-            return False  # closed while handling an earlier packet
-
-        if len(self.unconsumed_data_) < self.packet_len_size_:
-            # Not ready yet, keep reading
-            return False
-
-        # Dist protocol switches from 2 byte packet length to 4 at some point
-        if self.packet_len_size_ == 2:
-            pkt_size = util.u16(self.unconsumed_data_, 0)
-            offset = 2
-        else:
-            pkt_size = util.u32(self.unconsumed_data_, 0)
-            offset = 4
-
-        if len(self.unconsumed_data_) < self.packet_len_size_ + pkt_size:
-            # Length is already visible but the data is not here yet
-            return False
-
-        # packet = self.unconsumed_data_[offset:]
-
-        packet = self.unconsumed_data_[offset : (offset + pkt_size)]
-        self.unconsumed_data_ = self.unconsumed_data_[(offset + pkt_size) :]
-
-        # Try to consume some data, remember the unconsumed tail
-        # Loop while the data is consumed, stop when not consumed anymore
-        self.on_packet(packet)
-
-        LOG.debug(
-            "unconsumed: %d bytes, state=%s", len(self.unconsumed_data_), self.state_
-        )
-        return True
+    def _consume_packets(self) -> None:
+        """Hand every whole packet in the buffer to ``on_packet``. The
+        consumed bytes leave the buffer once, at the end: a read that holds
+        many packets, or a large packet that arrives in many reads, is not
+        copied again for each of them."""
+        buf = self.unconsumed_data_
+        pos = 0
+        try:
+            # The transport is gone if an earlier packet closed the connection.
+            while self.transport_ is not None:
+                # 2-byte packet lengths during the handshake, 4 afterwards.
+                size_len = self.packet_len_size_
+                if len(buf) - pos < size_len:
+                    return
+                fmt = ">H" if size_len == 2 else ">I"
+                (pkt_size,) = struct.unpack_from(fmt, buf, pos)
+                start = pos + size_len
+                if len(buf) - start < pkt_size:
+                    return  # the rest of the packet is still on its way
+                with memoryview(buf) as view:
+                    packet = bytes(view[start : start + pkt_size])
+                pos = start + pkt_size
+                self.on_packet(packet)
+        finally:
+            if self.unconsumed_data_ is buf:  # not replaced by destroy()
+                del buf[:pos]
 
     def on_packet(self, data: bytes) -> bytes:
         raise NotImplementedError()
@@ -379,23 +372,19 @@ class BaseDistProtocol(asyncio.Protocol):
 
         elif ctrl_msg_type == CONTROL_TERM_MONITOR_P:
             _, sender, target, ref = control_term
-            from pyrlang.errors import BadArgError, ProcessNotFoundError
-
-            try:
-                n.monitor_process(origin_pid=sender, target=target, ref=ref)
-            except (ProcessNotFoundError, BadArgError):
+            if n.where_is_process(target) is None:
                 # No such process (or registered name): the monitor fires at
-                # once with reason noproc, as on an Erlang node.
+                # once with reason noproc, as on an Erlang node. Checked
+                # first: Pyrlang's exceptions log an error when raised.
                 n.send_monitor_exit(target, sender, ref, Atom("noproc"))
+            else:
+                n.monitor_process(origin_pid=sender, target=target, ref=ref)
 
         elif ctrl_msg_type == CONTROL_TERM_DEMONITOR_P:
             _, sender, target, ref = control_term
-            from pyrlang.errors import BadArgError, ProcessNotFoundError
-
-            try:
+            if n.where_is_process(target) is not None:
+                # Else the monitored process is gone already, with its monitors.
                 await n.demonitor_process(origin_pid=sender, target=target, ref=ref)
-            except (ProcessNotFoundError, BadArgError):
-                pass  # the monitored process is gone already
 
         elif ctrl_msg_type == CONTROL_TERM_EXIT:
             # Exit signal due to a link
@@ -414,8 +403,7 @@ class BaseDistProtocol(asyncio.Protocol):
         elif ctrl_msg_type == CONTROL_TERM_MONITOR_P_EXIT:
             _, from_pid, to_pid, ref, reason = control_term
             if to_pid.is_local_to(n):
-                down_msg = (Atom("DOWN"), ref, Atom("process"), from_pid, reason)
-                await n.send(sender=from_pid, receiver=to_pid, message=down_msg)
+                n.on_monitor_exit(from_pid, to_pid, ref, reason)
 
     def _signal_done(self, task: "asyncio.Task[None]") -> None:
         """A control message handler ended: one log line if it failed."""
@@ -495,7 +483,11 @@ class BaseDistProtocol(asyncio.Protocol):
         elif m[0] == "monitor_p":
             _, src_pid, target_pid, ref = m
             ctrl = (CONTROL_TERM_MONITOR_P, src_pid, target_pid, ref)
-            # LOG.info("Monitor %s -> %s with %s", src_pid, target_pid, reason)
+            return self._control_message(ctrl)
+
+        elif m[0] == "demonitor_p":
+            _, src_pid, target_pid, ref = m
+            ctrl = (CONTROL_TERM_DEMONITOR_P, src_pid, target_pid, ref)
             return self._control_message(ctrl)
 
         elif m[0] in ["exit", "exit2"]:

@@ -165,10 +165,7 @@ class GenServer(Process, metaclass=GenServerMeta):
             # Else if no messages, sleep for some short time
             msg = await self.receive()
             if type(msg) != tuple or len(msg) != 2:
-                LOG.debug(f"unhandled msg {msg}")
                 continue
-
-            LOG.debug(f"From inbox msg={msg}")
 
             fun, args = msg
             # todo: make this if thing in meta class so that we only evaluate

@@ -15,7 +15,7 @@ import asyncio
 import logging
 import socket
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional, Set, Union
+from typing import Any, Callable, Coroutine, Dict, Optional, Set, Union
 
 from term import Atom, Pid, Reference
 from term.list import ImproperList
@@ -141,6 +141,10 @@ class Node:
             ``name@hostname`` """
 
         self.node_db.register(self)
+
+        self._tasks: Set[asyncio.Task[None]] = set()
+        """ Tasks the node started (sends, signals): kept until done, so
+            that none is garbage-collected while it runs. """
 
         self.inbox_: asyncio.Queue[Any] = asyncio.Queue()
         """ Contains Pyrlang's own messages to the local node. """
@@ -298,7 +302,7 @@ class Node:
 
     def signal_wake_up(self, pid: Pid) -> None:
         self._signal_wakeups.add(pid)
-        self._event_loop.create_task(self.handle_signals())
+        self._start_task(self.handle_signals())
 
     def on_exit_process(self, exiting_pid: Pid, reason: Any) -> None:
         LOG.info("Process %s exited with %s", exiting_pid, reason)
@@ -493,7 +497,7 @@ class Node:
     ) -> None:
         """Create task that sends the message"""
         send_task = self.send(sender, receiver, message)
-        self._event_loop.create_task(send_task)
+        self._start_task(send_task)
 
     async def send(
         self, sender: Optional[Pid], receiver: _Receiver, message: Any
@@ -514,8 +518,6 @@ class Node:
             inbox. Pyrlang processes use tuples but that is not enforced
             for your own processes.
         """
-        LOG.debug("send to %s <- %s", receiver, message)
-
         if isinstance(receiver, tuple):
             r_node, r_name = receiver
             if r_node == self.node_name_:  # atom compare
@@ -611,10 +613,12 @@ class Node:
 
         receiver_obj = self.where_is_process(receiver)
         if receiver_obj is not None:
-            LOG.info(f"Send local reg={receiver} receiver={receiver_obj} msg={message}")
+            # Not the message itself: formatting a large term costs more than
+            # delivering it, and str() of a big integer can raise.
+            LOG.debug("Send local reg=%s receiver=%s", receiver, receiver_obj)
             receiver_obj.deliver_message(msg=message, sender=sender)
         else:
-            LOG.warning(f"Send to unknown {receiver} ignored")
+            LOG.warning("Send to unknown %s ignored", receiver)
 
     def _send_local(
         self, receiver: Pid, message: Any, sender: Optional[Pid] = None
@@ -630,10 +634,9 @@ class Node:
 
         dst = self.where_is_process(receiver)
         if dst is not None:
-            LOG.debug("Node._send_local: to {receiver} <- {message}")
             dst.deliver_message(msg=message, sender=sender)
         else:
-            LOG.warning("Node._send_local: receiver {receiver} does not exist")
+            LOG.debug("Message to %s dropped: no such process", receiver)
 
     def on_alias_send(
         self, sender: Optional[Pid], alias: Reference, message: Any
@@ -651,7 +654,6 @@ class Node:
     async def _send_remote(
         self, sender: Optional[Pid], dst_node: str, receiver: Any, message: Any
     ) -> None:
-        LOG.debug("send_remote to {receiver} <- {message}")
         m = ("send", sender, receiver, message)
         return await self.dist_command(receiver_node=dst_node, message=m)
 
@@ -704,7 +706,7 @@ class Node:
         function
         """
         link_task = self.link(pid1, pid2, local_only)
-        self._event_loop.create_task(link_task)
+        self._start_task(link_task)
 
     async def link(self, pid1: Pid, pid2: Pid, local_only: bool = False) -> None:
         """Link two processes, at least one of them local. A local process
@@ -857,7 +859,7 @@ class Node:
         dc_task = self.dist_command(
             receiver_node=target_pid.node_name_, message=monitor_msg
         )
-        self._event_loop.create_task(dc_task)
+        self._start_task(dc_task)
 
         # if the origin is local, register monitor in it. Remote pids are
         # handled by the remote
@@ -875,9 +877,7 @@ class Node:
         if target_proc is not None:
             target_proc.add_monitored_by(pid=origin_pid, ref=ref)
         else:
-            msg = "Monitor target %s does not exist" % target_pid
-            LOG.error(msg)
-            raise ProcessNotFoundError(msg)
+            raise ProcessNotFoundError("Monitor target %s does not exist" % target_pid)
 
         # if the origin is local, register monitor in it.
         # Remotely set monitors have remote origin
@@ -912,21 +912,60 @@ class Node:
         if target_pid.is_local_to(self):
             # Target process is local for this node
             return self._demonitor_local_process(origin_pid, target_pid, ref=ref)
-        # Target process is remote, and we need to send monitor message
-        # Pre-existing bug: the coroutine is returned, not awaited, so the remote
-        # demonitor never runs.
-        return self._demonitor_remote_process(origin_pid, target_pid, ref=ref)  # type: ignore[return-value]
+        # Target process is remote: DEMONITOR_P
+        await self._demonitor_remote_process(origin_pid, target_pid, ref=ref)
 
     async def _demonitor_remote_process(
         self, origin_pid: Pid, target_pid: Pid, ref: Reference
     ) -> None:
+        origin_p = self.where_is_process(origin_pid)
+        if origin_p is not None:
+            origin_p.remove_monitor(pid=target_pid, ref=ref)
         monitor_msg = ("demonitor_p", origin_pid, target_pid, ref)
         await self.dist_command(
             receiver_node=target_pid.node_name_, message=monitor_msg
         )
 
-        origin_p = self.where_is_process(origin_pid)
-        origin_p.remove_monitored_by(pid=target_pid, ref=ref)  # type: ignore[union-attr]  # pre-existing: None if origin is not registered
+    def on_monitor_exit(
+        self, monitored: Union[Atom, Pid], owner: Pid, ref: Reference, reason: Any
+    ) -> None:
+        """The monitor ``ref`` that the local process ``owner`` holds on
+        ``monitored`` fired. Unless it was removed before, the monitor ends
+        and ``owner`` gets ``{'DOWN', Ref, process, Monitored, Reason}``;
+        as in OTP, a demonitored monitor delivers nothing."""
+        proc = self.processes_.get(owner)
+        if proc is None or not proc.monitor_fired(ref):
+            return
+        down = (Atom("DOWN"), ref, Atom("process"), monitored, reason)
+        sender = monitored if isinstance(monitored, Pid) else None
+        self._send_local(owner, down, sender)
+
+    def release_monitor(self, origin: Pid, target: Pid, ref: Reference) -> None:
+        """Remove the monitor ``ref`` that the local ``origin`` holds on
+        ``target``, because ``origin`` exits: at once for a local target,
+        with DEMONITOR_P for a remote one."""
+        if target.is_local_to(self):
+            proc = self.processes_.get(target)
+            if proc is not None:
+                proc.remove_monitored_by(pid=origin, ref=ref)
+            return
+        self._start_task(self._send_demonitor(origin, target, ref))
+
+    async def _send_demonitor(self, origin: Pid, target: Pid, ref: Reference) -> None:
+        try:
+            await self.dist_command(
+                receiver_node=target.node_name_,
+                message=("demonitor_p", origin, target, ref),
+            )
+        except (NodeException, EPMDConnectionError, DistributionError) as e:
+            # The other node is gone, and the monitor with it.
+            LOG.info("Demonitor %s -> %s not sent: %s", origin, target, e)
+
+    def _start_task(self, coro: Coroutine[Any, Any, None]) -> None:
+        """Run ``coro`` in a task that the node keeps until it is done."""
+        task = self._event_loop.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def _demonitor_local_process(
         self, origin_pid: Pid, target_pid: Pid, ref: Reference
@@ -935,9 +974,9 @@ class Node:
         if target_proc is not None:
             target_proc.remove_monitored_by(ref=ref, pid=origin_pid)
         else:
-            msg = "Demonitor target %s does not exist" % target_pid
-            LOG.error(msg)
-            raise ProcessNotFoundError(msg)
+            raise ProcessNotFoundError(
+                "Demonitor target %s does not exist" % target_pid
+            )
 
         # if the origin is local, unregister monitor from it
         # Remotely set monitors have remote origin
@@ -967,6 +1006,8 @@ class Node:
 
         self.dist_.destroy()
         self._loop_task.cancel()
+        for task in list(self._tasks):
+            task.cancel()
         if not self._started.done():
             self._started.set_exception(
                 NodeException("Node %s was destroyed" % self.node_name_)
@@ -985,16 +1026,14 @@ class Node:
             reason=reason,
             dist_protocol_message="exit2",
         )
-        self._event_loop.create_task(exit_task)
+        self._start_task(exit_task)
 
     def send_monitor_exit(
         self, monitored: Union[Atom, Pid], owner: Pid, ref: Reference, reason: Any
     ) -> None:
         """Tell the remote ``owner`` of a monitor that ``monitored`` (a local
         process, or the name it was monitored by) is down: MONITOR_P_EXIT."""
-        self._event_loop.create_task(
-            self._send_monitor_exit(monitored, owner, ref, reason)
-        )
+        self._start_task(self._send_monitor_exit(monitored, owner, ref, reason))
 
     async def _send_monitor_exit(
         self, monitored: Union[Atom, Pid], owner: Pid, ref: Reference, reason: Any
@@ -1012,7 +1051,7 @@ class Node:
         self, sender: Optional[Pid], receiver: Pid, reason: Any
     ) -> None:
         link_exit_task = self._send_link_exit_notification(sender, receiver, reason)
-        self._event_loop.create_task(link_exit_task)
+        self._start_task(link_exit_task)
 
     async def _send_link_exit_notification(
         self, sender: Optional[Pid], receiver: Pid, reason: Any

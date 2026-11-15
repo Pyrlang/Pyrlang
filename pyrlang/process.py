@@ -114,7 +114,7 @@ class Process:
 
         if not self._match:
             self._match = Match()
-        LOG.debug(f"Spawned process {self.pid_}")
+        LOG.debug("Spawned process %s", self.pid_)
 
         if not self.passive_:
             event_loop = asyncio.get_running_loop()
@@ -139,7 +139,7 @@ class Process:
             if msg:
                 self.handle_one_inbox_message(msg)
 
-        LOG.debug(f"Process {self.pid_} process_loop stopped")
+        LOG.debug("Process %s process_loop stopped", self.pid_)
 
     async def receive(
         self,
@@ -170,7 +170,6 @@ class Process:
 
         while True:
             msg = await self.inbox_.get()
-            LOG.debug(f"New in the inbox {self.pid_} match={match} msg={msg}")
 
             matched_pattern = match(msg)
             if matched_pattern:
@@ -261,6 +260,16 @@ class Process:
         """The processes this one is linked to (active links only)."""
         return {pid for pid, unlink_id in self._links.items() if unlink_id is None}
 
+    def monitors(self) -> Dict[Reference, Pid]:
+        """The monitors this process holds: reference -> monitored pid, as
+        Erlang's ``process_info(P, monitors)``."""
+        return dict(self._monitors)
+
+    def monitored_by(self) -> Dict[Reference, Pid]:
+        """The monitors on this process: reference -> monitoring pid, as
+        Erlang's ``process_info(P, monitored_by)``."""
+        return dict(self._monitored_by)
+
     def links_to_node(self, node_name: str) -> Set[Pid]:
         """Pids on ``node_name`` this process has link information about,
         active or being unlinked."""
@@ -346,6 +355,7 @@ class Process:
             reason = Atom("normal")
 
         self.is_exiting_ = True
+        self._release_monitors()
         self._trigger_monitors(reason)
         self._trigger_links(reason)
 
@@ -362,23 +372,23 @@ class Process:
         """
         return self.node_db.get(self.node_name_)
 
+    def _release_monitors(self) -> None:
+        """On process exit the monitors this process holds end, as in OTP:
+        their targets forget them (another node is sent DEMONITOR_P)."""
+        node = self.get_node()
+        monitors, self._monitors = self._monitors, {}
+        for ref, target in monitors.items():
+            node.release_monitor(self.pid_, target, ref)
+
     def _trigger_monitors(self, reason: Any) -> None:
         """On process exit inform all monitor owners that monitor us about the
         exit reason.
         """
         node = self.get_node()
-        for monitor_ref, monitor_owner in self._monitored_by.items():
+        monitored_by, self._monitored_by = self._monitored_by, {}
+        for monitor_ref, monitor_owner in monitored_by.items():
             if monitor_owner.is_local_to(node):
-                down_msg = (
-                    Atom("DOWN"),
-                    monitor_ref,
-                    Atom("process"),
-                    self.pid_,
-                    reason,
-                )
-                node.send_nowait(
-                    sender=self.pid_, receiver=monitor_owner, message=down_msg
-                )
+                node.on_monitor_exit(self.pid_, monitor_owner, monitor_ref, reason)
             else:
                 # The other node makes the DOWN message from MONITOR_P_EXIT
                 # and ends its monitor; a plain message would do neither.
@@ -411,6 +421,13 @@ class Process:
         :py:meth:`~pyrlang.node.Node.monitor_process`.
         """
         self._monitored_by[ref] = pid
+
+    def monitor_fired(self, ref: Reference) -> bool:
+        """The monitor ``ref`` this process holds fired: it ends here.
+
+        :return: True if it was active, so the 'DOWN' message is delivered
+        """
+        return self._monitors.pop(ref, None) is not None
 
     def remove_monitor(self, pid: Pid, ref: Reference) -> None:
         """Helper function. To demonitor a process please use Node's

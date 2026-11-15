@@ -206,13 +206,15 @@ async def test_payload_forms_from_peer(py_node: Node, epmd_port: int) -> None:
     25 and 27 is dropped."""
     peer, remote = await _raw(py_node, epmd_port, PEER_FLAGS)
     token = (1, 17, 0, remote, 0)
-    ref = Reference(remote.node_name_, 1, b"\x00\x00\x00\x09")
     down = Mailbox()
     procs = [Process(passive=True) for _ in range(5)]
     for proc in procs:
         py_node.monitor_process(origin_pid=down.pid_, target=proc.pid_)
     unlinked, linked, linked_tt, killed, killed_tt = procs
     try:
+        # 28 is answered only for a monitor that exists, as in OTP.
+        ref = py_node.monitor_process(origin_pid=down.pid_, target=remote)
+        assert await peer.recv_control() == ((19, down.pid_, remote, ref), None)
         peer.send_control((1, remote, linked.pid_))
         peer.send_control((1, remote, linked_tt.pid_))
         peer.send_control((24, remote, unlinked.pid_), Atom("ignored"))

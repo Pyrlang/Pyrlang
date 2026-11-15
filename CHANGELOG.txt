@@ -1,5 +1,26 @@
 Unreleased
 ----------
+*   Fixed: a message to a registered Python process was dropped when it
+    held an integer of more than 4300 decimal digits: the message was
+    formatted for an INFO log line, and `str()` of such an integer raises.
+    Messages are no longer formatted for logging at all, which also makes
+    large messages cheaper.
+*   Fixed: `Node.demonitor_process` towards a process on another node never
+    sent `DEMONITOR_P`, so the other node kept the monitor (every
+    `GenServerInterface.call` to an Erlang process left one behind).
+*   Fixed: an exiting process now removes the monitors it holds, as in OTP
+    (a process on another node is sent `DEMONITOR_P`); a monitor that fired
+    is removed from its owner; a 'DOWN' message arrives only for a monitor
+    that is still active.
+*   New: `Process.monitors()` and `Process.monitored_by()` (reference ->
+    pid), as Erlang's `process_info(P, monitors | monitored_by)`.
+*   A monitor from another node on a process that does not exist is
+    answered with `noproc` without logging an error.
+*   Received bytes are no longer copied once per packet: a read holding
+    many packets, or a large message arriving in many reads, took quadratic
+    time.
+*   `Node` keeps the tasks it starts until they are done and cancels them
+    in `destroy()`.
 *   Importing `pyrlang` no longer touches logging: the loggers of
     `pyrlang.dist_proto` were set to INFO at import, and the environment
     variables `PYRLANG_LOG_LEVEL` and `PYRLANG_ENABLE_LOG_FORMAT` were
