@@ -13,6 +13,7 @@
 # limitations under the License.
 import asyncio
 import logging
+import socket
 import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Set, Union
@@ -42,6 +43,10 @@ LOG = logging.getLogger(__name__)
 # pair.
 _Receiver = Union[Pid, Atom, Reference, tuple[Any, Any]]
 
+
+# What a node is called before another node gave it its dynamic name, as
+# node() in OTP.
+_NO_NAME = "nonode@nohost"
 
 # Exit reason of a link to a process that does not exist.
 _NOPROC = Atom("noproc")
@@ -89,16 +94,21 @@ class Node:
 
     def __init__(
         self,
-        node_name: str,
+        node_name: Optional[str],
         cookie: str,
         hidden: bool = False,
         net_ticktime: float = 60,
         max_fragmented_size: int = 256 * 1024 * 1024,
         epmd: bool = True,
         dist_port: int = 0,
+        host: Optional[str] = None,
     ) -> None:
         """Sets up the new node, initiating EPMD connection as necessary
-        :param node_name: str
+        :param node_name: ``name@host``, or None for a dynamic node name
+            (``erl -name undefined``): the first node this one connects to
+            gives it a name on ``host``. Until then the node is
+            ``nonode@nohost`` and cannot have processes; it is always
+            hidden, does not listen and is not registered in EPMD
         :param cookie: str
         :param hidden: bool - set to True if you want node to be hidden
             (i.e. not visible in remote ``nodes().``, only in
@@ -114,11 +124,19 @@ class Node:
             register, and other nodes are reached with :py:meth:`connect`
         :param dist_port: the port other nodes connect to; default 0 picks a
             free one. Give a fixed port when the node runs without EPMD
+        :param host: for a dynamic node name: the host part the name will
+            have, as other nodes know this host; default the host name of
+            the machine
         """
         if not net_ticktime > 0:
             raise BadArgError("net_ticktime must be positive")
         if not max_fragmented_size > 0:
             raise BadArgError("max_fragmented_size must be positive")
+        dynamic_host = None
+        if node_name is None:
+            dynamic_host = host or socket.gethostname()
+            node_name = _NO_NAME
+            hidden = True
         self.node_name_: str = node_name
         """ Node name as seen on the network. Use full node names here:
             ``name@hostname`` """
@@ -158,6 +176,8 @@ class Node:
 
         self.is_exiting_ = False
 
+        self._anonymous_pid: Optional[Pid] = None
+
         self.node_opts_ = DistributionFlags(
             cookie=cookie,
             net_ticktime=net_ticktime,
@@ -179,16 +199,17 @@ class Node:
         """ Who waits for a connection to a peer to be established. """
 
         self.dist_ = ErlangDistribution(
-            node_name=node_name, hidden=hidden, use_epmd=epmd, dist_port=dist_port
+            node_name=node_name,
+            hidden=hidden,
+            use_epmd=epmd,
+            dist_port=dist_port,
+            dynamic_host=dynamic_host,
         )
 
-        # Spawn and register (automatically) the process 'rex' for remote
-        # execution, which takes 'rpc:call's from Erlang
-        self.rex_ = Rex()
-
-        # Spawn and register (automatically) the 'net_kernel' process which
-        # handles special ping messages
-        self.net_kernel_ = NetKernel()
+        self.rex_: Optional[Rex] = None
+        self.net_kernel_: Optional[NetKernel] = None
+        if dynamic_host is None:
+            self._start_system_processes()
 
         # A Node lives in a running loop: get_event_loop() raises without one
         # since Python 3.14, and the node's tasks must run in the caller's loop.
@@ -199,6 +220,32 @@ class Node:
         self._loop_task = self._event_loop.create_task(self._async_loop())
         # future object we're awaiting when running the loop for the node
         self.__completed_future = self._event_loop.create_future()
+
+    def _start_system_processes(self) -> None:
+        # Spawn and register (automatically) the process 'rex' for remote
+        # execution, which takes 'rpc:call's from Erlang
+        self.rex_ = Rex()
+
+        # Spawn and register (automatically) the 'net_kernel' process which
+        # handles special ping messages
+        self.net_kernel_ = NetKernel()
+
+    def adopt_name(self, node_name: str, creation: int) -> None:
+        """Give a node that was created without a name the name and creation
+        another node chose for it (the handshake status ``named:``). From
+        now on the node can have processes; ``rex`` and ``net_kernel``
+        start here.
+        """
+        if not self.dist_.name_pending_:
+            raise NodeException("Node %s has a name already" % self.node_name_)
+        self.node_db.remove(self)
+        self.node_name_ = node_name
+        self.dist_.node_name_ = node_name
+        self.dist_.creation_ = creation
+        self.dist_.name_pending_ = False
+        self.node_db.register(self)
+        LOG.info("This node is now %s (creation %d)", node_name, creation)
+        self._start_system_processes()
 
     async def _async_loop(self) -> None:
         try:
@@ -364,6 +411,11 @@ class Node:
         :return: A new pid (does not modify the process in place, so please
             store the pid!)
         """
+        if self.dist_.name_pending_:
+            raise NodeException(
+                "This node has no name yet (dynamic node name): connect to "
+                "a node before creating processes"
+            )
         # ID is the part that varies (the low 32 bits), Serial counts its
         # wrap-arounds, as in NEW_PID_EXT.
         pid1 = Pid(
@@ -377,6 +429,14 @@ class Node:
         if proc is not None:
             self.processes_[pid1] = proc
         return pid1
+
+    def anonymous_pid(self) -> Pid:
+        """A pid of this node that belongs to no process: the sender of
+        messages sent without one to a registered name on another node,
+        where the protocol wants a pid."""
+        if self._anonymous_pid is None:
+            self._anonymous_pid = self.register_new_process(None)
+        return self._anonymous_pid
 
     def register_name(self, proc: Process, name: Atom) -> None:
         """Add a name into registrations table (automatically removed when the

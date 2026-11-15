@@ -40,6 +40,13 @@ class DistClientProtocol(BaseDistProtocol):
         super().__init__(node_name=node_name)
         self.peer_name_ = peer_name
 
+        self.asked_name_ = False
+        """ The name message asked the peer for a node name (DFLAG_NAME_ME). """
+
+        self.given_name_: Optional[handshake.Named] = None
+        """ The name and creation the peer gave; adopted by the node once
+            the cookie has checked out. """
+
         self.handshake_done_: asyncio.Future[None] = (
             asyncio.get_running_loop().create_future()
         )
@@ -107,17 +114,49 @@ class DistClientProtocol(BaseDistProtocol):
     def _send_name(self) -> None:
         """Create and send first welcome packet."""
         n = self.get_node()
-        msg = handshake.Name(
-            flags=n.node_opts_.dflags_,
-            creation=n.dist_.creation_,
-            name=self.node_name_,
-        )
+        if n.dist_.name_pending_:
+            # A node without a name sends its host only and creation 0, and
+            # is hidden (dist_util:publish_flag and send_name).
+            self.asked_name_ = True
+            msg = handshake.Name(
+                flags=(n.node_opts_.dflags_ & ~flags.DFLAG_PUBLISHED)
+                | flags.DFLAG_NAME_ME,
+                creation=0,
+                name=n.dist_.host_,
+            )
+        else:
+            msg = handshake.Name(
+                flags=n.node_opts_.dflags_,
+                creation=n.dist_.creation_,
+                name=self.node_name_,
+            )
         LOG.info("send_name %s", msg)
         self._send_packet2(handshake.encode_name(msg))
 
     def on_packet_recvstatus(self, data: bytes) -> bytes:
         """The acceptor's verdict on our name (``dist_util:recv_status``)."""
         status = handshake.decode_status(data).status
+
+        if self.asked_name_:
+            if status == "not_allowed":
+                raise ConnectionNotAllowedError(
+                    "%s answered not_allowed: it gives no dynamic node names "
+                    "to this node" % self.peer_name_
+                )
+            if status != "named:":
+                return self.raise_protocol_error(
+                    "Handshake status %r where named: is expected" % status
+                )
+            named = handshake.decode_named(data)
+            host = self.get_node().dist_.host_
+            if named.name.partition("@")[2] != host:
+                return self.raise_protocol_error(
+                    "%s named this node %s, which is not on host %s"
+                    % (self.peer_name_, named.name, host)
+                )
+            self.given_name_ = named
+            self.state_ = self.RECV_CHALLENGE
+            return b""
 
         if status in ("ok", "ok_simultaneous"):
             self.state_ = self.RECV_CHALLENGE
@@ -149,7 +188,7 @@ class DistClientProtocol(BaseDistProtocol):
                 "it requires, or it does not allow this node" % self.peer_name_
             )
 
-        # named: (we never ask for a dynamic name), true, false
+        # named: (not asked for), true, false
         return self.raise_protocol_error(
             "Handshake status %r is not expected here" % status
         )
@@ -194,6 +233,10 @@ class DistClientProtocol(BaseDistProtocol):
         ):
             return self.raise_protocol_error("Handshake digest verification failed")
 
+        if self.given_name_ is not None:
+            # As dist_util: the node takes its name when the connection is up.
+            self.get_node().adopt_name(self.given_name_.name, self.given_name_.creation)
+            self.node_name_ = self.given_name_.name
         self.packet_len_size_ = 4
         self.state_ = self.CONNECTED
         self.report_dist_connected()

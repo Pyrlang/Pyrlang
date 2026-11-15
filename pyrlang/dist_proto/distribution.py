@@ -62,13 +62,29 @@ class ErlangDistribution:
         hidden: bool = False,
         use_epmd: bool = True,
         dist_port: int = 0,
+        dynamic_host: Optional[str] = None,
     ) -> None:
         """:param hidden: register in EPMD as a hidden node (type 72)
         :param use_epmd: register in EPMD and ask it where other nodes are
         :param dist_port: port to listen on; 0 picks a free one
+        :param dynamic_host: the host of a node that has no name yet: the
+            first node it connects to names it. Such a node neither listens
+            nor registers in EPMD (as OTP: dist_listen is false)
         """
         self.node_name_ = node_name
         """ Node name, a string. """
+
+        self.dynamic_ = dynamic_host is not None
+        """ The node got, or will get, its name from another node. """
+
+        self.name_pending_ = dynamic_host is not None
+        """ The node has no name yet. """
+
+        self.host_ = dynamic_host or node_name.partition("@")[2]
+        """ The host part of the node name. """
+
+        self.naming_lock_ = asyncio.Lock()
+        """ One connection setup at a time while the node has no name. """
 
         self.hidden_ = hidden
         self.use_epmd_ = use_epmd
@@ -123,6 +139,8 @@ class ErlangDistribution:
         :raises EPMDConnectionError: EPMD cannot be reached or refuses the
             node name
         """
+        if self.dynamic_:
+            return True
         await self.start_server()
         if self.use_epmd_:
             await self.epmd_.connect()
@@ -206,6 +224,17 @@ class ErlangDistribution:
         self, local_node: str, remote_node: str, address: Optional[tuple[str, int]]
     ) -> bool:
         """One connection setup; see :py:meth:`connect_to_node`."""
+        if self.name_pending_:
+            # The first connection names the node; others wait for the name.
+            async with self.naming_lock_:
+                return await self._connect_now(remote_node, address)
+        return await self._connect_now(remote_node, address)
+
+    async def _connect_now(
+        self, remote_node: str, address: Optional[tuple[str, int]]
+    ) -> bool:
+        # The node's own name may have changed since the caller looked.
+        local_node = self.node_name_
         node = node_db.get(local_node)
         try:
             query_result = address

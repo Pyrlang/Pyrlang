@@ -29,6 +29,20 @@ gone.
   files of its own, IPv6 preference); Pyrlang connects to whatever
   `getaddrinfo` returns first that works.
 
+- **A node without a name has no processes.** `Node(None, cookie)` is
+  `nonode@nohost` until the first node it connects to names it (status
+  `named:`); creating a `Process` before that raises `NodeException`, and
+  `rex` and `net_kernel` start when the name arrives. In OTP processes
+  exist before and their pids show the new name afterwards.
+- **Pyrlang does not give out dynamic node names.** A name message with
+  `DFLAG_NAME_ME` is answered like any other; such a peer sends only its
+  host, which fails the name check, and the connection is closed. OTP
+  answers `named:` with a generated name.
+- **A dynamic name is kept for the life of the `Node`,** also after the
+  connection to the node that gave it has ended. That OTP node returns
+  the name to its pool then (`net_kernel`); what a named OTP node does
+  with its name at that point was not probed.
+
 ## Handshake
 
 - **The old `'n'` name message is refused.** OTP 29's `dist_util:recv_name`
@@ -67,8 +81,7 @@ gone.
   beyond that.
 - **Not every optional flag is advertised.** `DEFAULT_DFLAGS` lacks
   `DFLAG_BIG_SEQTRACE_LABELS` and `DFLAG_UNICODE_IO` (trace tokens and I/O
-  are not handled) and `DFLAG_NAME_ME` (dynamic node names, plan step
-  PYRL-19); OTP sets all three.
+  are not handled); OTP sets both.
 
 ## Connected nodes
 
@@ -79,6 +92,10 @@ gone.
   process → the message arrives, the reply is untraced.
 - **`GROUP_LEADER` (7) is ignored** (logged). Python processes have no
   group leader.
+- **A message to a registered name sent without a sender carries a pid
+  that belongs to no process.** `Node.send(None, (ErlNode, Name), Msg)`
+  goes out as `{6, AnonymousPid, '', Name}`; Erlang always has a sending
+  process. A reply to that pid is dropped.
 - **Only passive processes can learn a message's sender.**
   `Process.handle_message_from(sender, msg)` gets the pid from `REG_SEND`
   and `SEND_SENDER`; a process that reads its inbox with `receive` gets

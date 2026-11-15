@@ -64,6 +64,14 @@ class Status:
     status: str
 
 
+# Status "named:": the name and creation an acceptor gives to an initiator
+# that asked for them with DFLAG_NAME_ME (dynamic node name, OTP 23).
+@dataclass(frozen=True)
+class Named:
+    name: str
+    creation: int
+
+
 # send_challenge: the acceptor introduces itself and challenges the initiator.
 @dataclass(frozen=True)
 class Challenge:
@@ -192,8 +200,8 @@ def encode_status(msg: Status) -> bytes:
 
 
 def decode_status(data: bytes) -> Status:
-    """The status text. For ``named:`` the fields after the colon are not
-    returned (dynamic node names are not supported)."""
+    """The status text. For ``named:`` the fields after the colon are read
+    with :py:func:`decode_named`."""
     _tag(data, b"s", "a status message")
     if data.startswith(b"snamed:"):
         return Status("named:")
@@ -204,6 +212,31 @@ def decode_status(data: bytes) -> Status:
     if status not in STATUSES:
         raise DistributionError("Handshake: unknown status %r" % data[1:40])
     return Status(status)
+
+
+def decode_named(data: bytes) -> Named:
+    """``'s', "named:", Nlen:16, Name, Creation:32``: the acceptor's answer
+    to a name message with ``DFLAG_NAME_ME`` (the name is UTF-8, as
+    ``dist_util:send_status`` writes it); bytes after it are ignored."""
+    head = b"snamed:"
+    if not data.startswith(head) or len(data) < len(head) + 2:
+        raise DistributionError("Handshake: status named: cut short")
+    (nlen,) = struct.unpack_from(">H", data, len(head))
+    start = len(head) + 2
+    raw = data[start : start + nlen]
+    if len(raw) != nlen or len(data) < start + nlen + 4:
+        raise DistributionError("Handshake: status named: cut short")
+    try:
+        name = raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise DistributionError("Handshake: status named: bad node name") from e
+    alive, at, host = name.partition("@")
+    if not (alive and at and host) or "@" in host:
+        raise DistributionError(
+            "Handshake: status named: has a bad node name %r" % name[:80]
+        )
+    (creation,) = struct.unpack_from(">I", data, start + nlen)
+    return Named(name, creation)
 
 
 def encode_challenge(msg: Challenge) -> bytes:
@@ -269,6 +302,7 @@ __all__ = [
     "STATUSES",
     "Name",
     "Status",
+    "Named",
     "Challenge",
     "ChallengeReply",
     "ChallengeAck",
@@ -276,6 +310,7 @@ __all__ = [
     "decode_name",
     "encode_status",
     "decode_status",
+    "decode_named",
     "encode_challenge",
     "decode_challenge",
     "encode_challenge_reply",

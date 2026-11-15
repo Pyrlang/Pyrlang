@@ -536,7 +536,12 @@ class BaseDistProtocol(asyncio.Protocol):
         :return: None if the peer cannot receive a message for ``dst``
         """
         if isinstance(dst, Atom):
-            return CONTROL_TERM_REG_SEND, from_pid, Atom(""), dst
+            # REG_SEND must name a sender: OTP closes the connection over
+            # {6, undefined, '', Name}.
+            sender = from_pid
+            if not isinstance(sender, Pid):
+                sender = self.get_node().anonymous_pid()
+            return CONTROL_TERM_REG_SEND, sender, Atom(""), dst
         if isinstance(dst, Reference):
             if self.peer_flags_ & DFLAG_ALTACT_SIG:
                 # OTP 28+; ALIAS_SEND is to be removed in OTP 30.

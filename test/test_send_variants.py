@@ -229,3 +229,23 @@ async def test_exit_tt_forms(py_node: Node, epmd_port: int) -> None:
         assert py_node.where_is_process(unlinked.pid_) is unlinked
     finally:
         peer.close()
+
+
+@pytest.mark.asyncio
+async def test_reg_send_without_a_sender(erl_node: ErlNode, py_node: Node) -> None:
+    """A message to a registered Erlang process sent with no sender arrives
+    and leaves the connection up (OTP refuses ``undefined`` as the sender)."""
+    name = py_node.node_name_
+    await asyncio.to_thread(
+        erl_node.eval,
+        "Self = self(), pong = net_adm:ping('%s'), "
+        "register(pyr_target, spawn(fun() -> "
+        "receive M -> Self ! {got, M} end end))." % name,
+    )
+    await py_node.send(None, (Atom(erl_node.name), Atom("pyr_target")), Atom("hi"))
+    expr = (
+        "{receive {got, M} -> M after 5000 -> timeout end, "
+        "lists:member('%s', nodes())}." % name
+    )
+    assert await asyncio.to_thread(erl_node.eval, expr) == "{hi,true}", erl_node.log()
+    assert "Invalid distribution message" not in erl_node.log()
