@@ -4,6 +4,15 @@ Where Pyrlang knowingly behaves differently from an Erlang/OTP 29 node. One
 bullet each: what, an example, why. Remove a bullet when the difference is
 gone.
 
+## Node
+
+- **The creation is chosen by the node, not by EPMD.** An OTP node uses the
+  creation from EPMD's `ALIVE2_X_RESP`. Pyrlang picks a random one in
+  4..2^32-1 when the `Node` is created and ignores EPMD's, as erl_interface
+  nodes do. Why: `Rex`, `NetKernel` and user processes get their pids
+  before EPMD has answered. Example: EPMD offers 1794707079, the node's pids
+  carry another value; both are non-zero and differ per start.
+
 ## Handshake
 
 - **The old `'n'` name message is refused.** OTP 29's `dist_util:recv_name`

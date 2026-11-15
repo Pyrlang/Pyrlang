@@ -142,8 +142,9 @@ class EPMDClient(asyncio.Protocol):
 
         creation = await self._read_alive2_reply()
         if creation >= 0:
-            LOG.info("Connected successfully (creation %d)", creation)
-            dist.creation_ = creation
+            # The node keeps the creation it chose at start: its first pids
+            # exist before EPMD answers.
+            LOG.info("Registered in EPMD (it offers creation %d)", creation)
             return True
 
         LOG.error("ALIVE2 failed")

@@ -162,10 +162,12 @@ class Node:
         :return: A new pid (does not modify the process in place, so please
             store the pid!)
         """
+        # ID is the part that varies (the low 32 bits), Serial counts its
+        # wrap-arounds, as in NEW_PID_EXT.
         pid1 = Pid(
             node_name=self.node_name_,
-            id=self.pid_counter_ // 0x7FFFFFFF,
-            serial=self.pid_counter_ % 0x7FFFFFFF,
+            id=self.pid_counter_ & 0xFFFFFFFF,
+            serial=(self.pid_counter_ >> 32) & 0xFFFFFFFF,
             creation=self.dist_.creation_,
         )
         self.pid_counter_ += 1

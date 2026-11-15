@@ -16,6 +16,7 @@
 
 import asyncio
 import logging
+import secrets
 import sys
 from typing import Optional, cast
 
@@ -28,6 +29,18 @@ from pyrlang.node_db import NodeDB
 LOG = logging.getLogger(__name__)
 
 node_db = NodeDB()
+
+# Creations 0..3 are not used: 0 was a wildcard before OTP 25 and is
+# forbidden since, 1..3 are the old 2-bit values (erl_interface avoids them
+# too, and distribution_SUITE:creation_selection expects 4..2^32-1).
+MIN_CREATION = 4
+MAX_CREATION = 0xFFFFFFFF
+
+
+def new_creation() -> int:
+    """A random creation for one incarnation of a node."""
+    return MIN_CREATION + secrets.randbelow(MAX_CREATION - MIN_CREATION + 1)
+
 
 # Seconds a connection setup may take: OTP's kernel parameter net_setuptime
 # has the same default.
@@ -43,9 +56,11 @@ class ErlangDistribution:
         self.node_name_ = node_name
         """ Node name, a string. """
 
-        self.creation_ = 0
-        """ Creation id used in pid generation. EPMD gives creation id to 
-            newly connected nodes. 
+        self.creation_ = new_creation()
+        """ Creation of this incarnation of the node, part of every pid and
+            reference it makes and of its handshake messages. Chosen here,
+            before the first process exists, and never 0; the creation EPMD
+            hands out later is not used (as for erl_interface nodes).
         """
 
         self.in_port_: Optional[int] = None

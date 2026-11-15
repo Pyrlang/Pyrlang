@@ -46,6 +46,11 @@ Unreleased
     constant time, and challenges, digests and packet contents are no
     longer written to the log. A cookie may use any Latin-1 character (it
     was ASCII only); OTP cannot use other cookies, and neither can we.
+*   Fixed: pids of `rex`, `net_kernel` and of every process created before
+    EPMD answered had creation 0, which OTP 25 and newer do not accept as
+    a real creation. A node now has a random non-zero creation from the
+    moment it is created (EPMD's value is no longer used). Pids vary in
+    their `ID` field first, as OTP's do.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
 
 0.7 (2018-09-11)
