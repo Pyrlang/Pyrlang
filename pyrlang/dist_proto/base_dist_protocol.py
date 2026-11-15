@@ -40,7 +40,6 @@ if TYPE_CHECKING:
     from pyrlang.node import Node
 
 LOG = logging.getLogger(__name__)
-LOG.setLevel(logging.INFO)
 
 
 # Distribution protocol delivers pairs of (control_term, message).

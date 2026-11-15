@@ -22,14 +22,17 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 keywords = ["erlang", "interop", "asyncio", "communication", "erlang-node", "distribution"]
+# The first pyrlang-term with everything this code uses: V4 pids and ports,
+# native records, the bitstring and atom_cache decode options, terms without
+# the 131 byte.
 dependencies = [
-    "pyrlang-term>=1.2"
+    "pyrlang-term>=2026.1002a0"
 ]
 requires-python = ">=3.11"
 
 [project.optional-dependencies]
 dev = [
-    "black", "bumpver", "isort", "pip-tools", "pytest",
+    "black", "bumpver", "isort", "mypy", "pip-tools", "pytest", "pytest-asyncio",
     "Jinja2>=2.10.1", "MarkupSafe>=1.0", "Pillow>=4.0.0", "Pygments>=2.2.0", "Sphinx>=1.6.2"
 ]
 

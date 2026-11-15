@@ -18,9 +18,9 @@ from term import Atom
 
 
 def start_pyrlang() -> None:
-    """
-    This is invoked on ``import Pyrlang``. Function checks OS environment
-    variables documented at :doc:`../configuration`.
+    """Configure logging from the OS environment variables documented at
+    :doc:`../configuration`. For applications to call: importing ``pyrlang``
+    no longer does (a library does not configure the application's logging).
     """
     import os
 

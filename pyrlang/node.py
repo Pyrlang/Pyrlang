@@ -14,7 +14,6 @@
 import asyncio
 import logging
 import socket
-import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Set, Union
 

@@ -29,7 +29,6 @@ from pyrlang.errors import (
 )
 
 LOG = logging.getLogger(__name__)
-LOG.setLevel(logging.INFO)
 
 
 class DistClientProtocol(BaseDistProtocol):

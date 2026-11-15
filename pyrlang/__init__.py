@@ -12,6 +12,3 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from pyrlang.node import Node
-from pyrlang.util import start_pyrlang
-
-start_pyrlang()

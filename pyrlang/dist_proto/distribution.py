@@ -17,7 +17,6 @@
 import asyncio
 import logging
 import secrets
-import sys
 from typing import Optional, cast
 
 import pyrlang
@@ -151,12 +150,6 @@ class ErlangDistribution:
         return True
 
     async def run_dist_server(self) -> None:
-        if sys.version_info.minor < 7:
-            # pre 3.7 the server starts accepting calls directly
-            # so this step can be ignored.
-            # TODO: investigate if this could cause errors, since we're
-            #  accepting connections before registering with epmd
-            return
         # start_distribution calls start_server first, which sets in_srv_.
         srv = cast(asyncio.AbstractServer, self.in_srv_)
         async with srv:

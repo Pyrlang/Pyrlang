@@ -26,9 +26,6 @@ from pyrlang.dist_proto.base_dist_protocol import BaseDistProtocol
 LOG = logging.getLogger(__name__)
 
 
-# LOG.setLevel(logging.INFO)
-
-
 class DistServerProtocol(BaseDistProtocol):
     """Protocol handles incoming connections from other nodes."""
 
