@@ -21,8 +21,8 @@ import logging
 import random
 from typing import Optional
 
-from pyrlang.dist_proto import handshake
-from pyrlang.dist_proto.base_dist_protocol import BaseDistProtocol, DistributionError
+from pyrlang.dist_proto import flags, handshake
+from pyrlang.dist_proto.base_dist_protocol import BaseDistProtocol
 
 LOG = logging.getLogger(__name__)
 
@@ -35,6 +35,9 @@ class DistServerProtocol(BaseDistProtocol):
 
     def __init__(self, node_name: str) -> None:
         super().__init__(node_name=node_name)
+
+        self.alive_peer_ = ""
+        """ Name of the peer that was told 'alive' and has not answered. """
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
         super().connection_lost(exc)
@@ -51,27 +54,73 @@ class DistServerProtocol(BaseDistProtocol):
         elif self.state_ == self.RECV_NAME:
             return self.on_packet_recvname(data)
 
-        elif self.state_ == self.WAIT_CHALLENGE_REPLY:
-            return self.on_packet_challengereply(data)
+        elif self.state_ == self.WAIT_ALIVE_REPLY:
+            return self.on_packet_alive_reply(data)
 
-        raise DistributionError("Unknown state for on_packet: %s" % self.state_)
+        # The only state left: destroy() stops packets for a closed connection.
+        return self.on_packet_challengereply(data)
+
+    def _send_status(self, status: str) -> None:
+        self._send_packet2(handshake.encode_status(handshake.Status(status)))
 
     def on_packet_recvname(self, data: bytes) -> bytes:
-        """Handle RECV_NAME command, the first packet in a new connection."""
+        """Handle RECV_NAME command, the first packet in a new connection:
+        check the peer's flags and answer with a status, as
+        ``dist_util:handshake_other_started`` does."""
         msg = handshake.decode_name(data)
-        self.peer_flags_ = msg.flags
-        self.peer_name_ = msg.name
         LOG.info("RECV_NAME: %s (creation %d)", msg.name, msg.creation)
 
-        # Report
-        self._send_packet2(handshake.encode_status(handshake.Status("ok")))
+        self.peer_flags_ = flags.expand_mandatory_25(msg.flags)
+        missing = flags.missing_mandatory(self.peer_flags_)
+        if missing:
+            self._send_status("not_allowed")
+            return self.raise_protocol_error(
+                "Connection attempt from node %s rejected since it cannot "
+                "handle %s" % (msg.name, missing)
+            )
 
+        node = self.get_node()
+        if msg.name in node.dist_nodes_:
+            # Already connected to that node. It decides: 'true' if it lost
+            # the old connection without us noticing, else 'false'.
+            self.alive_peer_ = msg.name
+            self._send_status("alive")
+            self.state_ = self.WAIT_ALIVE_REPLY
+            return b""
+
+        status = node.dist_.accept_pending(msg.name)
+        self._send_status(status)
+        if status == "nok":
+            # Simultaneous connect: our own connection to the peer goes on.
+            LOG.info("Status nok to %s: our connection to it wins", msg.name)
+            self.destroy()
+            return b""
+
+        self.peer_name_ = msg.name
+        self._start_challenge()
+        return b""
+
+    def _start_challenge(self) -> None:
         self.my_challenge_ = int(random.random() * 0x7FFFFFFF)
         self._send_challenge(self.my_challenge_)
-
         self.state_ = self.WAIT_CHALLENGE_REPLY
 
-        return b""
+    def on_packet_alive_reply(self, data: bytes) -> bytes:
+        """The initiator's answer to status ``alive``
+        (``dist_util:recv_status_reply``)."""
+        status = handshake.decode_status(data).status
+        if status == "true":
+            # Go on; the old connection is closed once the cookie is checked.
+            self.peer_name_ = self.alive_peer_
+            self._start_challenge()
+            return b""
+        if status == "false":
+            LOG.info("%s keeps its old connection", self.alive_peer_)
+            self.destroy()
+            return b""
+        return self.raise_protocol_error(
+            "Handshake status %r where true or false is expected" % status
+        )
 
     def on_packet_challengereply(self, data: bytes) -> bytes:
         msg = handshake.decode_challenge_reply(data)

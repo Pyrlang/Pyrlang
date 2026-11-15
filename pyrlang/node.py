@@ -105,6 +105,11 @@ class Node:
         self._signal_wakeups: Set[Pid] = set()
 
         self.dist_nodes_: Dict[str, BaseDistProtocol] = {}
+        """ Established connections by peer node name. """
+
+        self._dist_waiters: Dict[str, list[asyncio.Future[None]]] = {}
+        """ Who waits for a connection to a peer to be established. """
+
         self.dist_ = ErlangDistribution(node_name=node_name)
 
         # Spawn and register (automatically) the process 'rex' for remote
@@ -272,6 +277,24 @@ class Node:
         :return:
         """
         self.dist_nodes_[addr] = proto
+        for waiter in self._dist_waiters.pop(addr, []):
+            if not waiter.done():
+                waiter.set_result(None)
+
+    async def wait_dist_node(self, name: str, timeout: float) -> bool:
+        """Wait until a connection to the node ``name`` is established.
+
+        :return: False if there is none after ``timeout`` seconds
+        """
+        if name in self.dist_nodes_:
+            return True
+        waiter: asyncio.Future[None] = self._event_loop.create_future()
+        self._dist_waiters.setdefault(name, []).append(waiter)
+        try:
+            await asyncio.wait_for(waiter, timeout)
+            return True
+        except TimeoutError:
+            return False
 
     def unregister_dist_node(self, addr: str) -> None:
         """
@@ -338,7 +361,8 @@ class Node:
         :param receiver_node: Name of a remote node
         :param message: A crafted tuple with command name and some more
             values
-        :raises NodeException: if unable to find or connect to the node
+        :raises NodeException: if the node is not known to EPMD
+        :raises DistributionError: if the handshake with the node fails
         """
         if self.is_exiting_:
             LOG.warning("Ignored dist command %s (node is exiting)", message)
@@ -346,19 +370,13 @@ class Node:
 
         if receiver_node not in self.dist_nodes_:
             LOG.info("send_remote: Node %s is not connected. Trying...", receiver_node)
-            handler = await self.dist_.connect_to_node(
+            found = await self.dist_.connect_to_node(
                 local_node=self.node_name_, remote_node=receiver_node
             )
-
-            if handler is None:
-                raise NodeException("Node %s not connected (1)" % receiver_node)
-
-            # block until connected, and get the connected message
-            LOG.info("Wait for 'node_connected' from my distribution protocol")
-            while receiver_node not in self.dist_nodes_:
-                await asyncio.sleep(0.1)
-                if self.is_exiting_:
-                    return
+            if self.is_exiting_:
+                return
+            if not found:
+                raise NodeException("Node %s is not known to EPMD" % receiver_node)
 
             LOG.info("Connected to %s", receiver_node)
 

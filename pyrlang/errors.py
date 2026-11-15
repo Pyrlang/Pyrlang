@@ -58,6 +58,18 @@ class DistributionError(PyrlangException):
         Exception.__init__(self, msg, *args, **kwargs)
 
 
+# The peer answered the handshake with status not_allowed: it lacks a
+# mandatory flag from us, or its allow-list excludes this node.
+class ConnectionNotAllowedError(DistributionError):
+    pass
+
+
+# Both nodes connected to each other at once and this node's attempt lost
+# (status nok, or our acceptor preferred the peer's connection).
+class SimultaneousConnectError(DistributionError):
+    pass
+
+
 class ProcessTimeoutError(PyrlangException):
     def __init__(self, msg: object, *args: Any, **kwargs: Any) -> None:
         LOG.error("ProcessTimeoutError: %s", msg)

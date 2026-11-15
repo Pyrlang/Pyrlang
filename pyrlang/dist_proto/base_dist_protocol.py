@@ -85,6 +85,9 @@ class BaseDistProtocol(asyncio.Protocol):
     # Used by Incoming protocol only
     #
     RECV_NAME = "recvname"
+    # Status 'alive' was sent: the peer is already connected; its next message
+    # is status 'true' (use this new connection) or 'false' (close it).
+    WAIT_ALIVE_REPLY = "wait_alive_reply"
     WAIT_CHALLENGE_REPLY = "wait_ch_reply"
 
     #
@@ -92,10 +95,6 @@ class BaseDistProtocol(asyncio.Protocol):
     #
 
     RECV_STATUS = "recv_status"
-    # State 'alive' means that this connection is duplicate, next message
-    # may be 'true' to allow using this new connection or 'false', requesting
-    # this connection to be closed
-    ALIVE = "alive"
     RECV_CHALLENGE = "recv_challenge"
     RECV_CHALLENGE_ACK = "recv_challenge_ack"
 
@@ -127,9 +126,18 @@ class BaseDistProtocol(asyncio.Protocol):
         self.transport_: Optional[asyncio.Transport] = None
         self.unconsumed_data_ = b""
 
+        self.inbox_task_: Optional[asyncio.Task[None]] = None
+        """ Runs listen_on_inbox while connected; cancelled on close. """
+
         self._last_interaction = time.time()
 
     def destroy(self) -> None:
+        """Close the connection; safe to call more than once."""
+        self.state_ = self.DISCONNECTED
+        self.unconsumed_data_ = b""
+        if self.inbox_task_ is not None:
+            self.inbox_task_.cancel()
+            self.inbox_task_ = None
         if self.transport_ is not None:
             self.transport_.close()
             self.transport_ = None
@@ -158,10 +166,17 @@ class BaseDistProtocol(asyncio.Protocol):
             # Bytes from the network are untrusted: a bad packet ends this
             # connection only (the error itself is logged where it is raised).
             LOG.error("Closing the connection with %s: %s", self.peer_name_, e)
-            self.unconsumed_data_ = b""
+            self._handshake_failed(e)
             self.destroy()
 
+    def _handshake_failed(self, error: DistributionError) -> None:
+        """The connection is being closed because of ``error``; overridden
+        where someone waits for the handshake's outcome."""
+
     def _data_received_inner(self) -> bool:
+        if self.transport_ is None:
+            return False  # closed while handling an earlier packet
+
         if len(self.unconsumed_data_) < self.packet_len_size_:
             # Not ready yet, keep reading
             return False
@@ -201,7 +216,7 @@ class BaseDistProtocol(asyncio.Protocol):
 
     def connection_lost(self, _exc: Optional[Exception]) -> None:
         """Handler is called when the client has disconnected"""
-        self.state_ = self.DISCONNECTED
+        self.destroy()
 
         if self.peer_name_ is not None:
             # self._inform_local_node(("node_disconnected", self.peer_name_))
@@ -209,8 +224,9 @@ class BaseDistProtocol(asyncio.Protocol):
                 n = self.node_db.get(self.node_name_)
             except AttributeError:
                 return  # the node was destroyed before its connections closed
-            # Pre-existing bug: dist_nodes_ is keyed by peer name, not address.
-            n.unregister_dist_node(self.addr_)  # type: ignore[arg-type]
+            # A newer connection to the same peer may have replaced this one.
+            if n.dist_nodes_.get(self.peer_name_) is self:
+                n.unregister_dist_node(self.peer_name_)
 
     def _inform_local_node(self, msg: Any) -> None:
         self.get_node().inbox_.put_nowait(msg)
@@ -445,8 +461,14 @@ class BaseDistProtocol(asyncio.Protocol):
         LOG.info("Connected to %s", self.peer_name_)
         # self._inform_local_node(('node_connected', self.peer_name_, self))
         n = self.node_db.get(self.node_name_)
+        # An older connection to the same peer ends here: the peer vouched
+        # for the new one with the cookie (status 'alive' answered 'true').
+        old = n.dist_nodes_.get(self.peer_name_)
+        if old is not None and old is not self:
+            LOG.info("Replacing the old connection to %s", self.peer_name_)
+            old.destroy()
         n.register_dist_node(self.peer_name_, self)
-        n.get_loop().create_task(self.listen_on_inbox())
+        self.inbox_task_ = n.get_loop().create_task(self.listen_on_inbox())
 
 
 __all__ = ["BaseDistProtocol"]

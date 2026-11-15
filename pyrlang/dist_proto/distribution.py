@@ -22,11 +22,16 @@ from typing import Optional, cast
 import pyrlang
 from pyrlang.dist_proto import DistClientProtocol
 from pyrlang.dist_proto.epmd_client import EPMDClient
+from pyrlang.errors import DistributionError, SimultaneousConnectError
 from pyrlang.node_db import NodeDB
 
 LOG = logging.getLogger(__name__)
 
 node_db = NodeDB()
+
+# Seconds a connection setup may take: OTP's kernel parameter net_setuptime
+# has the same default.
+SETUP_TIME = 7.0
 
 
 class ErlangDistribution:
@@ -47,6 +52,17 @@ class ErlangDistribution:
         self.in_srv_: Optional[asyncio.AbstractServer] = None
         self.epmd_ = EPMDClient()
         self.n_connect_tries_ = 5
+
+        self.connecting_: dict[str, asyncio.Task[bool]] = {}
+        """ Connection setups this node started, by peer name; everyone who
+            wants that peer awaits the same task. """
+
+        self.pending_out_: dict[str, DistClientProtocol] = {}
+        """ Outgoing connections whose handshake is not finished, by peer. """
+
+        self.superseded_: set[str] = set()
+        """ Peers whose own connection to us was preferred over our setup
+            (simultaneous connect). """
 
     async def start_server(self) -> None:
         """Start listening for incoming connections."""
@@ -99,28 +115,112 @@ class ErlangDistribution:
 
     def destroy(self) -> None:
         LOG.info("Stopping dist service")
+        for task in self.connecting_.values():
+            task.cancel()
+        self.connecting_.clear()
+        for proto in self.pending_out_.values():
+            proto.destroy()
+        self.pending_out_.clear()
         self.disconnect_epmd()
         del self.epmd_
 
     async def connect_to_node(self, local_node: str, remote_node: str) -> bool:
-        """Query EPMD where is the node, and initiate dist connection.
+        """Query EPMD where is the node, connect and run the handshake.
+        Concurrent calls for one node share one connection setup.
 
         :param local_node: name of the local Erlang Node object
         :param remote_node: String with node 'name@ip'
-        :return: boolean whether the connection succeeded
+        :return: True once the connection is established; False if EPMD does
+            not know the node
+        :raises DistributionError: the handshake failed or timed out
         """
-        query_result = await EPMDClient.query_node(remote_node)
-        if query_result is None:
-            # Connection to node failed, node is not known
-            return False
-        else:
-            host, port = query_result
-            await asyncio.get_running_loop().create_connection(
-                lambda: DistClientProtocol(node_name=local_node),
-                host=host,
-                port=port,
+        task = self.connecting_.get(remote_node)
+        if task is None:
+            task = asyncio.get_running_loop().create_task(
+                self._connect(local_node, remote_node)
             )
+            self.connecting_[remote_node] = task
+            task.add_done_callback(lambda done: self._connect_done(remote_node, done))
+        # Shielded: one caller giving up must not end the setup for the others.
+        return await asyncio.shield(task)
+
+    def _connect_done(self, remote_node: str, task: "asyncio.Task[bool]") -> None:
+        if self.connecting_.get(remote_node) is task:
+            del self.connecting_[remote_node]
+        if not task.cancelled():
+            task.exception()  # seen here, in case every caller gave up
+
+    async def _connect(self, local_node: str, remote_node: str) -> bool:
+        """One connection setup; see :py:meth:`connect_to_node`."""
+        node = node_db.get(local_node)
+        try:
+            query_result = await EPMDClient.query_node(remote_node)
+            if query_result is None:
+                # Connection to node failed, node is not known
+                return False
+            if remote_node not in self.superseded_:
+                host, port = query_result
+                if await self._handshake(local_node, remote_node, host, port):
+                    return True
+            # The peer connected to us at the same moment and that connection
+            # is the one to use.
+            if await node.wait_dist_node(remote_node, SETUP_TIME):
+                return True
+            raise SimultaneousConnectError(
+                "Simultaneous connect with %s: our attempt was dropped and "
+                "the peer's connection did not come up" % remote_node
+            )
+        finally:
+            self.superseded_.discard(remote_node)
+
+    async def _handshake(
+        self, local_node: str, remote_node: str, host: str, port: int
+    ) -> bool:
+        """Connect and wait for the handshake.
+
+        :return: False if the attempt lost a simultaneous connect
+        """
+        proto = DistClientProtocol(node_name=local_node, peer_name=remote_node)
+        self.pending_out_[remote_node] = proto
+        try:
+            await asyncio.get_running_loop().create_connection(
+                lambda: proto, host=host, port=port
+            )
+            await asyncio.wait_for(asyncio.shield(proto.handshake_done_), SETUP_TIME)
             return True
+        except SimultaneousConnectError:
+            return False
+        except TimeoutError:
+            raise DistributionError(
+                "Handshake with %s took more than %s s" % (remote_node, SETUP_TIME)
+            )
+        except OSError as e:
+            raise DistributionError("Cannot connect to %s: %s" % (remote_node, e))
+        finally:
+            if self.pending_out_.get(remote_node) is proto:
+                del self.pending_out_[remote_node]
+            if proto.state_ != proto.CONNECTED:
+                proto.destroy()
+
+    def accept_pending(self, peer_name: str) -> str:
+        """Decide what an incoming connection from ``peer_name`` is told
+        while this node may be connecting to that peer itself, as
+        ``net_kernel`` does for ``accept_pending``.
+
+        :return: the status to send: ``ok``, ``ok_simultaneous`` (our own
+            attempt is dropped) or ``nok`` (our attempt goes on, the incoming
+            connection must be closed)
+        """
+        if peer_name not in self.connecting_:
+            return "ok"
+        proto = self.pending_out_.get(peer_name)
+        # Our name is on its way to the peer and is the greater one: ours wins.
+        if proto is not None and proto.is_pending() and self.node_name_ > peer_name:
+            return "nok"
+        self.superseded_.add(peer_name)
+        if proto is not None:
+            proto.abandon()
+        return "ok_simultaneous"
 
 
 __all__ = ["ErlangDistribution"]

@@ -12,6 +12,7 @@ import struct
 from hashlib import md5
 
 from conftest import COOKIE, unique_name
+from term import Atom, Pid, codec
 
 from pyrlang.dist_proto import flags
 
@@ -105,19 +106,34 @@ class RawPeer:
         and name. ``name_tail`` is appended after the Name field."""
         self.send(name_packet(name) + name_tail)
         assert await self.recv() == b"sok"
+        return await self.answer_challenge(cookie)
+
+    async def answer_challenge(self, cookie: str = COOKIE) -> tuple[int, int, str]:
+        """The initiator's part after the status: challenge, reply, ack."""
         peer_flags, challenge, creation, node_name = await self.recv_challenge()
         my_challenge = 0x12345678
         self.send(b"r" + struct.pack(">I", my_challenge) + digest(challenge, cookie))
         assert await self.recv() == b"a" + digest(my_challenge, cookie)
         return peer_flags, creation, node_name
 
-    async def handshake_as_acceptor(self, name: str, cookie: str = COOKIE) -> str:
-        """Play the accepting node up to the ack; the initiator's name."""
+    async def recv_name(self) -> str:
+        """The initiator's name from its name message."""
         packet = await self.recv()
         assert packet[:1] == b"N", packet
         _flags, _creation, nlen = struct.unpack(">QIH", packet[1:15])
-        initiator = packet[15 : 15 + nlen].decode("latin-1")
-        self.send(b"sok")
+        return packet[15 : 15 + nlen].decode("latin-1")
+
+    async def handshake_as_acceptor(
+        self, name: str, cookie: str = COOKIE, status: bytes = b"sok"
+    ) -> str:
+        """Play the accepting node up to the ack; the initiator's name."""
+        initiator = await self.recv_name()
+        self.send(status)
+        await self.challenge_initiator(name, cookie)
+        return initiator
+
+    async def challenge_initiator(self, name: str, cookie: str = COOKIE) -> None:
+        """The acceptor's part after the status: challenge, reply, ack."""
         my_challenge = 0x23456789
         self.send(challenge_packet(name, my_challenge))
         reply = await self.recv()
@@ -125,14 +141,31 @@ class RawPeer:
         assert reply[5:] == digest(my_challenge, cookie)
         (challenge,) = struct.unpack(">I", reply[1:5])
         self.send(b"a" + digest(challenge, cookie))
-        return initiator
+
+    def send_message(self, sender_node: str, to_name: str, message: object) -> None:
+        """REG_SEND ``message`` to the process registered as ``to_name``."""
+        sender = Pid(node_name=Atom(sender_node), id=1, serial=0, creation=1)
+        control = (6, sender, Atom(""), Atom(to_name))
+        self.send(
+            b"p" + codec.term_to_binary(control) + codec.term_to_binary(message), 4
+        )
+
+    async def recv_reg_send(self) -> tuple[str, object]:
+        """The next message: the registered name it is for and the term."""
+        packet = await self.recv_message()
+        assert packet[:1] == b"p", packet
+        control, tail = codec.binary_to_term(packet[1:])
+        assert isinstance(control, tuple) and control[0] == 6, control
+        return str(control[3]), codec.binary_to_term(tail)[0]
 
 
 # A listening socket registered in EPMD under a node name, as
 # erl_distribution_wb_SUITE:register_node does.
 class FakeNode:
-    def __init__(self) -> None:
-        self.name = unique_name("raw")
+    def __init__(self, prefix: str = "raw") -> None:
+        """:param prefix: start of the node name; decides who wins a
+        simultaneous connect (the greater name)."""
+        self.name = unique_name(prefix)
         self.connections_: asyncio.Queue[RawPeer] = asyncio.Queue()
         self.server_: asyncio.Server | None = None
         self.epmd_: asyncio.StreamWriter | None = None

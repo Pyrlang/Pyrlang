@@ -215,7 +215,9 @@ async def test_whitebox_outgoing(
         await _cancel(sending)
 
 
-_GOOD_CHALLENGE = challenge_packet("raw_cut@127.0.0.1", 7)
+# Stands for the hand-driven node's own name in the packets below.
+_NAME = "the_fake_node@127.0.0.1"
+_GOOD_CHALLENGE = challenge_packet(_NAME, 7)
 
 # What the hand-driven acceptor sends after the name message: the packets up
 # to and including the bad one.
@@ -250,6 +252,11 @@ async def test_bad_message_from_acceptor(
         peer = await fake_node.accept()
         assert (await peer.recv())[:1] == b"N"
         for packet in BAD_FROM_ACCEPTOR[case]:
+            raw_name = fake_node.name.encode("latin-1")
+            head, name, tail = packet.partition(_NAME.encode("latin-1"))
+            if name:  # the Nlen field precedes the name
+                head = head[:-2] + struct.pack(">H", len(raw_name))
+                packet = head + raw_name + tail
             peer.send(packet)
         assert await peer.closed_by_node()
     finally:

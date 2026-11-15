@@ -240,11 +240,22 @@ class ErlEvalError(Exception):
 class ErlNode:
     _MARK = "<<<py_eval>>> "
 
-    def __init__(self, otp: Otp, epmd_port: int) -> None:
-        self.name = unique_name("erl")
+    def __init__(
+        self,
+        otp: Otp,
+        epmd_port: int,
+        name: str | None = None,
+        cookie: str = COOKIE,
+        args: tuple[str, ...] = (),
+    ) -> None:
+        """:param name: node name; default a new unique one
+        :param args: more ``erl`` arguments
+        """
+        self.name = unique_name("erl") if name is None else name
         env = dict(os.environ, ERL_EPMD_PORT=str(epmd_port))
         self.proc_ = subprocess.Popen(
-            [otp.tool("erl"), "-noshell", "-name", self.name, "-setcookie", COOKIE]
+            [otp.tool("erl"), "-noshell", "-name", self.name, "-setcookie", cookie]
+            + list(args)
             + ["-pa", str(otp.beam_dir), "-s", "py_eval", "main"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -307,6 +318,37 @@ def erl_node(otp: Otp, epmd_port: int) -> Iterator[ErlNode]:
         yield node
     finally:
         node.stop()
+
+
+# Starts more erl nodes for a test; the fixture stops them.
+class ErlNodes:
+    def __init__(self, otp: Otp, epmd_port: int) -> None:
+        self.otp_ = otp
+        self.epmd_port_ = epmd_port
+        self.nodes_: list[ErlNode] = []
+
+    def start(
+        self,
+        name: str | None = None,
+        cookie: str = COOKIE,
+        args: tuple[str, ...] = (),
+    ) -> ErlNode:
+        """A started node that answered its first evaluation."""
+        node = ErlNode(self.otp_, self.epmd_port_, name, cookie, args)
+        self.nodes_.append(node)
+        assert node.eval("node().") == "'%s'" % node.name, node.log()
+        return node
+
+
+@pytest.fixture
+def erl_nodes(otp: Otp, epmd_port: int) -> Iterator[ErlNodes]:
+    """A factory for ``erl`` nodes with a chosen name, cookie or arguments."""
+    nodes = ErlNodes(otp, epmd_port)
+    try:
+        yield nodes
+    finally:
+        for node in nodes.nodes_:
+            node.stop()
 
 
 @pytest_asyncio.fixture

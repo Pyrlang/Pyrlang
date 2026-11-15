@@ -26,6 +26,22 @@ Unreleased
     line instead of raising out of the event loop callback; the node keeps
     accepting connections. Node names in handshake messages are checked
     (`name@host`) and bytes after the name are ignored.
+*   Handshake statuses are handled as OTP's `dist_util` and `net_kernel` do.
+    Accepting: a peer without the mandatory flags gets `not_allowed`; a
+    second connection from a connected node gets `alive` and replaces the
+    old one after `true` and a correct cookie; with both nodes connecting at
+    once the connection made by the greater node name survives
+    (`ok_simultaneous`/`nok`). Connecting: `alive` is answered `true`, `nok`
+    waits for the peer's own connection, `not_allowed` raises the new
+    `ConnectionNotAllowedError`; the peer's flags and name are checked.
+*   Sending to a node that cannot be reached now raises instead of waiting
+    forever: `NodeException` if EPMD does not know it, `DistributionError`
+    (or `ConnectionNotAllowedError`, `SimultaneousConnectError`) if the
+    handshake fails or takes more than 7 s. Concurrent sends to a node that
+    is not connected yet share one connection setup.
+    `ErlangDistribution.connect_to_node` returns after the handshake.
+*   Fixed: a closed connection stayed registered, so later messages to that
+    node were lost instead of reconnecting.
 *   Added `KNOWN-DIFFERENCES.md`: where Pyrlang differs from an OTP node.
 
 0.7 (2018-09-11)
