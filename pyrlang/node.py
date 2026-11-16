@@ -25,8 +25,6 @@ from pyrlang.dist_proto import DistributionFlags, ErlangDistribution, control
 from pyrlang.dist_proto.base_dist_protocol import BaseDistProtocol
 from pyrlang.errors import (
     BadArgError,
-    DistributionError,
-    EPMDConnectionError,
     NodeException,
     ProcessNotFoundError,
     PyrlangException,
@@ -65,6 +63,22 @@ class SpawnResult:
     reason: Any = None  # exit reason if exited
 
 
+# Signals to a node whose connection is being set up, in the order they were
+# sent; OTP queues them behind the pending connection the same way. They go
+# out first when the connection is up, and are dropped if the setup fails.
+class _PendingConnection:
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.queue_: list[tuple[Any, ...]] = []
+        self.done_: asyncio.Future[None] = loop.create_future()
+        """ Result: the queue has been handed to the connection; exception:
+            the setup failed. """
+
+
+# Where a signal went: the remote node, and the setup of its connection if it
+# had to wait for one (None: queued on an established connection).
+_Queued = tuple[str, Optional["asyncio.Future[None]"]]
+
+
 class Node:
     """Implements an Erlang node which has a network name, a dictionary of
     processes and registers itself via EPMD.
@@ -101,6 +115,9 @@ class Node:
         epmd: bool = True,
         dist_port: int = 0,
         host: Optional[str] = None,
+        dist_buf_busy_limit: int = 1024 * 1024,
+        recv_backlog_messages: int = 10_000,
+        recv_backlog_bytes: int = 32 * 1024 * 1024,
     ) -> None:
         """Sets up the new node, initiating EPMD connection as necessary
         :param node_name: ``name@host``, or None for a dynamic node name
@@ -126,11 +143,30 @@ class Node:
         :param host: for a dynamic node name: the host part the name will
             have, as other nodes know this host; default the host name of
             the machine
+        :param dist_buf_busy_limit: bytes, as OTP's ``+zdbbl`` (default
+            1 MiB there too): when more than this waits to be sent on a
+            connection, :py:meth:`send` and the other awaitable signals to
+            that node wait until the peer has read some of it. The
+            ``*_nowait`` methods never wait: their data stays in memory
+        :param recv_backlog_messages: messages; with ``recv_backlog_bytes``
+            (bytes) the receive backlog of one connection: what it has put
+            into process inboxes and the processes have not taken out yet.
+            Reading from the connection pauses when either limit is reached
+            and resumes when both are below half, so the peer's sending
+            processes are suspended (OTP: ``busy_dist_port``) instead of
+            this node running out of memory. One process that does not keep
+            up holds back every message from that node, to all processes;
+            messages to passive processes are handled at once and count
+            for nothing. Defaults 10 000 messages, 32 MiB
         """
         if not net_ticktime > 0:
             raise BadArgError("net_ticktime must be positive")
         if not max_fragmented_size > 0:
             raise BadArgError("max_fragmented_size must be positive")
+        if not dist_buf_busy_limit > 0:
+            raise BadArgError("dist_buf_busy_limit must be positive")
+        if not (recv_backlog_messages > 0 and recv_backlog_bytes > 0):
+            raise BadArgError("recv_backlog_messages and _bytes must be positive")
         dynamic_host = None
         if node_name is None:
             dynamic_host = host or socket.gethostname()
@@ -185,6 +221,9 @@ class Node:
             cookie=cookie,
             net_ticktime=net_ticktime,
             max_fragmented_size=max_fragmented_size,
+            dist_buf_busy_limit=dist_buf_busy_limit,
+            recv_backlog_messages=recv_backlog_messages,
+            recv_backlog_bytes=recv_backlog_bytes,
         )
         """ Distribution options object with feature support flags packed into 
             an integer. The remote node will receive these flags to know what
@@ -200,6 +239,9 @@ class Node:
 
         self._dist_waiters: Dict[str, list[asyncio.Future[None]]] = {}
         """ Who waits for a connection to a peer to be established. """
+
+        self._dist_pending: Dict[str, _PendingConnection] = {}
+        """ Signals to nodes this node is connecting to, by peer name. """
 
         self.dist_ = ErlangDistribution(
             node_name=node_name,
@@ -495,16 +537,28 @@ class Node:
     def send_nowait(
         self, sender: Optional[Pid], receiver: _Receiver, message: Any
     ) -> None:
-        """Create task that sends the message"""
-        send_task = self.send(sender, receiver, message)
-        self._start_task(send_task)
+        """Send a message from sync code, as :py:meth:`send` does, without
+        waiting: a local process gets it at once, a message to another node
+        is queued behind everything sent to that node before (also while
+        the connection is being set up). Messages to a node that cannot be
+        reached are dropped and logged."""
+        self._route(sender, receiver, message)
 
     async def send(
         self, sender: Optional[Pid], receiver: _Receiver, message: Any
     ) -> None:
         """Deliver a message to a pid or to a registered name. The pid may be
-        located on another Erlang node. Returns None as a result but you should await on it.
-        If you need to call this from sync code, use send_nowait
+        located on another Erlang node. Messages from one sender to one
+        receiver arrive in the order sent, whether sent with this method or
+        :py:meth:`send_nowait`.
+
+        The message is delivered or queued before the first wait. Then this
+        waits until the connection to the receiver's node is set up, and
+        while more than ``dist_buf_busy_limit`` bytes wait to be sent on it.
+
+        :raises NodeException: the receiver's node is not known to EPMD
+        :raises EPMDConnectionError: the node's EPMD cannot be asked
+        :raises DistributionError: the handshake with the node fails
 
         :param sender: Message sender
         :type sender: term.pid.Pid or None
@@ -518,48 +572,50 @@ class Node:
             inbox. Pyrlang processes use tuples but that is not enforced
             for your own processes.
         """
+        queued = self._route(sender, receiver, message)
+        if queued is not None:
+            await self._dist_wait(*queued)
+
+    def _route(
+        self, sender: Optional[Pid], receiver: _Receiver, message: Any
+    ) -> Optional[_Queued]:
+        """Deliver a message locally, or queue it for another node, without
+        waiting for anything.
+
+        :return: where it was queued, or None if it was delivered locally
+        """
         if isinstance(receiver, tuple):
             r_node, r_name = receiver
             if r_node == self.node_name_:  # atom compare
-                # re-route locally
-                return await self.send(sender, r_name, message)
-            else:
-                # route remotely
-                return await self._send_remote(
-                    sender=sender,
-                    dst_node=str(r_node),
-                    receiver=r_name,
-                    message=message,
-                )
+                return self._route(sender, r_name, message)
+            return self._queue_send(sender, str(r_node), r_name, message)
 
         elif isinstance(receiver, Pid):
             if receiver.is_local_to(self):
-                return self._send_local(receiver, message, sender)
-            else:
-                return await self._send_remote(
-                    sender=sender,
-                    dst_node=receiver.node_name_,
-                    receiver=receiver,
-                    message=message,
-                )
+                self._send_local(receiver, message, sender)
+                return None
+            return self._queue_send(sender, receiver.node_name_, receiver, message)
 
         elif isinstance(receiver, Atom):
-            return self._send_local_registered(receiver, message, sender)
+            self._send_local_registered(receiver, message, sender)
+            return None
 
         elif isinstance(receiver, Reference):
             if receiver.node_name_ == self.node_name_:
-                return self.on_alias_send(sender, receiver, message)
+                self.on_alias_send(sender, receiver, message)
+                return None
             if sender is None:
                 # The control messages for aliases carry the sender's pid.
                 raise BadArgError("Sending to a remote alias needs a sender pid")
-            return await self._send_remote(
-                sender=sender,
-                dst_node=str(receiver.node_name_),
-                receiver=receiver,
-                message=message,
-            )
+            return self._queue_send(sender, str(receiver.node_name_), receiver, message)
 
         raise NodeException("Don't know how to send to %s" % receiver)
+
+    def _queue_send(
+        self, sender: Optional[Pid], dst_node: str, receiver: Any, message: Any
+    ) -> _Queued:
+        m = ("send", sender, receiver, message)
+        return dst_node, self._dist_enqueue(dst_node, m)
 
     def register_dist_node(self, addr: str, proto: BaseDistProtocol) -> None:
         """
@@ -569,6 +625,14 @@ class Node:
         :return:
         """
         self.dist_nodes_[addr] = proto
+        pending = self._dist_pending.pop(addr, None)
+        if pending is not None:
+            # What was sent while connecting goes first, in order.
+            for message in pending.queue_:
+                proto.send_command(message)
+            pending.queue_.clear()
+            if not pending.done_.done():
+                pending.done_.set_result(None)
         for waiter in self._dist_waiters.pop(addr, []):
             if not waiter.done():
                 waiter.set_result(None)
@@ -651,12 +715,6 @@ class Node:
             return
         self._send_local(pid, message, sender)
 
-    async def _send_remote(
-        self, sender: Optional[Pid], dst_node: str, receiver: Any, message: Any
-    ) -> None:
-        m = ("send", sender, receiver, message)
-        return await self.dist_command(receiver_node=dst_node, message=m)
-
     def get_cookie(self) -> str:
         """Get string cookie value for this node.
         TODO: Cookie per connection?
@@ -664,10 +722,10 @@ class Node:
         return self.node_opts_.cookie_
 
     async def dist_command(self, receiver_node: str, message: tuple[Any, ...]) -> None:
-        """Locate the connection to the given node (a string).
-        Place a tuple crafted by the caller into message box for Erlang
-        dist_proto socket. It will pick up and handle the message whenever
-        possible.
+        """Send a signal to another node: queue the tuple, crafted by the
+        caller for the connection (``("send", From, To, Msg)``, ...), behind
+        everything sent to that node before. Then wait as :py:meth:`send`
+        does.
 
         :param receiver_node: Name of a remote node
         :param message: A crafted tuple with command name and some more
@@ -676,42 +734,86 @@ class Node:
         :raises EPMDConnectionError: if the node's EPMD cannot be asked
         :raises DistributionError: if the handshake with the node fails
         """
+        await self._dist_wait(receiver_node, self._dist_enqueue(receiver_node, message))
+
+    def _dist_enqueue(
+        self, receiver_node: str, message: tuple[Any, ...]
+    ) -> Optional["asyncio.Future[None]"]:
+        """Queue a signal for ``receiver_node`` behind everything queued for
+        it before, starting a connection setup if there is no connection.
+        Nothing here waits or raises.
+
+        :return: None if the node is connected; else the setup's outcome,
+            which raises if the setup fails (the signals are dropped then)
+        """
         if self.is_exiting_:
-            LOG.warning("Ignored dist command %s (node is exiting)", message)
-            return
-
-        if receiver_node not in self.dist_nodes_:
-            LOG.info("send_remote: Node %s is not connected. Trying...", receiver_node)
-            found = await self.dist_.connect_to_node(
-                local_node=self.node_name_, remote_node=receiver_node
+            LOG.debug(
+                "Dropped %s to %s: the node is exiting", message[0], receiver_node
             )
-            if self.is_exiting_:
-                return
-            if not found:
-                raise NodeException("Node %s is not known to EPMD" % receiver_node)
+            return None
+        conn = self.dist_nodes_.get(receiver_node)
+        if conn is not None:
+            conn.send_command(message)
+            return None
+        pending = self._dist_pending.get(receiver_node)
+        if pending is None:
+            pending = _PendingConnection(self._event_loop)
+            self._dist_pending[receiver_node] = pending
+            self._start_task(self._set_up_connection(receiver_node, pending))
+        pending.queue_.append(message)
+        return pending.done_
 
-            LOG.info("Connected to %s", receiver_node)
+    async def _set_up_connection(self, name: str, pending: _PendingConnection) -> None:
+        """Connect to ``name`` for the signals in ``pending``; the
+        connection takes them over when it is registered."""
+        LOG.info("Node %s is not connected: connecting", name)
+        try:
+            if not await self.dist_.connect_to_node(
+                local_node=self.node_name_, remote_node=name
+            ):
+                raise NodeException("Node %s is not known to EPMD" % name)
+        except (PyrlangException, OSError) as e:
+            self._setup_failed(name, pending, e)
 
-        conn = self.dist_nodes_.get(receiver_node, None)
-        if conn is None:
-            raise NodeException("Node %s is not connected (2)" % receiver_node)
-        else:
-            conn.inbox_.put_nowait(message)
+    def _setup_failed(
+        self, name: str, pending: _PendingConnection, error: Exception
+    ) -> None:
+        """Drop the signals of a failed setup. As in OTP, links and monitors
+        to processes of that node end with ``noconnection``."""
+        if self._dist_pending.get(name) is not pending:
+            return  # a connection from the peer took the signals over
+        del self._dist_pending[name]
+        LOG.info("Dropped %d signals to %s: %s", len(pending.queue_), name, error)
+        pending.queue_.clear()
+        if not pending.done_.done():
+            pending.done_.set_exception(error)
+            pending.done_.exception()  # seen, whether or not someone waits
+        if name not in self.dist_nodes_:
+            self.on_dist_node_down(name)
+
+    async def _dist_wait(
+        self, node: str, setup: Optional["asyncio.Future[None]"]
+    ) -> None:
+        """Wait for the connection to ``node`` to be set up, then while its
+        send buffer is over ``dist_buf_busy_limit``."""
+        if setup is not None:
+            # Shielded: shared with everyone who sent while connecting.
+            await asyncio.shield(setup)
+        conn = self.dist_nodes_.get(node)
+        if conn is not None:
+            await conn.wait_writable()
 
     def link_nowait(self, pid1: Pid, pid2: Pid, local_only: bool = False) -> None:
-        """unsafe casting of link
-
-        you can't assume it has got effect when this function returns
-        Convinience methot for being able to call it outside a async
-        function
-        """
-        link_task = self.link(pid1, pid2, local_only)
-        self._start_task(link_task)
+        """:py:meth:`link` for sync code: the link is made, and the LINK
+        signal queued behind what was sent before, when this returns;
+        nothing waits for the connection."""
+        self._link_now(pid1, pid2, local_only)
 
     async def link(self, pid1: Pid, pid2: Pid, local_only: bool = False) -> None:
         """Link two processes, at least one of them local. A local process
         gets the link at once; a remote one is sent a LINK signal, unless the
-        local process already has an active link to it.
+        local process already has an active link to it. Then this waits as
+        :py:meth:`send` does.
 
         :param pid1: First pid
         :type pid1: term.pid.Pid
@@ -719,23 +821,37 @@ class Node:
         :type pid2: term.pid.Pid
         :param local_only: If set to True, nothing is sent to a remote pid
         """
+        for queued in self._link_now(pid1, pid2, local_only):
+            await self._dist_wait(*queued)
+
+    def _link_now(self, pid1: Pid, pid2: Pid, local_only: bool) -> list[_Queued]:
+        queued = []
         for mine, other in ((pid1, pid2), (pid2, pid1)):
             if not mine.is_local_to(self):
                 continue
             proc = self.processes_.get(mine)
             if proc is None:
                 # Linking to a dead process: the other one gets exit 'noproc'
-                await self._link_exit(sender=mine, receiver=other, reason=_NOPROC)
+                q = self._link_exit(sender=mine, receiver=other, reason=_NOPROC)
+                if q is not None:
+                    queued.append(q)
             elif proc.link_sent(other):
                 if not other.is_local_to(self) and not local_only:
-                    await self.dist_command(
-                        receiver_node=other.node_name_, message=("link", mine, other)
-                    )
+                    node = other.node_name_
+                    setup = self._dist_enqueue(node, ("link", mine, other))
+                    queued.append((node, setup))
+        return queued
+
+    def unlink_nowait(self, pid1: Pid, pid2: Pid, local_only: bool = False) -> None:
+        """:py:meth:`unlink` for sync code: nothing waits for the
+        connection."""
+        self._unlink_now(pid1, pid2, local_only)
 
     async def unlink(self, pid1: Pid, pid2: Pid, local_only: bool = False) -> None:
         """Unlink two processes, at least one of them local. Towards a
         remote process this starts the unlink protocol: UNLINK_ID is sent and
         the link is inactive from now on; the remote side acknowledges later.
+        Then this waits as :py:meth:`send` does.
 
         :param pid1: First pid
         :type pid1: term.pid.Pid
@@ -744,6 +860,11 @@ class Node:
         :param local_only: If set to True, nothing is sent to a remote pid
             and the link is dropped at once
         """
+        for queued in self._unlink_now(pid1, pid2, local_only):
+            await self._dist_wait(*queued)
+
+    def _unlink_now(self, pid1: Pid, pid2: Pid, local_only: bool) -> list[_Queued]:
+        queued = []
         for mine, other in ((pid1, pid2), (pid2, pid1)):
             if not mine.is_local_to(self):
                 continue
@@ -756,20 +877,20 @@ class Node:
             self.unlink_counter_ = self.unlink_counter_ % _MAX_UNLINK_ID + 1
             unlink_id = self.unlink_counter_
             if proc.unlink_sent(other, unlink_id):
-                await self.dist_command(
-                    receiver_node=other.node_name_,
-                    message=("unlink", unlink_id, mine, other),
-                )
+                node = other.node_name_
+                message = ("unlink", unlink_id, mine, other)
+                queued.append((node, self._dist_enqueue(node, message)))
+        return queued
 
     #
     # Link signals arriving from another node
     #
 
-    async def on_link(self, from_pid: Pid, to_pid: Pid) -> None:
+    def on_link(self, from_pid: Pid, to_pid: Pid) -> None:
         """A LINK signal: ``from_pid`` (remote) links to ``to_pid`` (local)."""
         proc = self.processes_.get(to_pid)
         if proc is None:
-            await self._link_exit(sender=to_pid, receiver=from_pid, reason=_NOPROC)
+            self._link_exit(sender=to_pid, receiver=from_pid, reason=_NOPROC)
         else:
             proc.link_received(from_pid)
 
@@ -796,21 +917,27 @@ class Node:
             proc.exit(reason)
 
     def on_dist_node_down(self, node_name: str) -> None:
-        """The connection to ``node_name`` is gone: every link over it ends
-        with exit reason ``noconnection``."""
+        """The connection to ``node_name`` is gone, or could not be set up.
+        As in OTP, every link and monitor over it ends with reason
+        ``noconnection``: local processes get the exit signal or the
+        'DOWN' message, once each; the monitors that processes of that node
+        held on local ones end silently."""
+        noconnection = Atom("noconnection")
         for proc in list(self.processes_.values()):
             for pid in proc.links_to_node(node_name):
-                self.on_link_exit(pid, proc.pid_, Atom("noconnection"))
+                self.on_link_exit(pid, proc.pid_, noconnection)
+            for ref, pid in proc.monitors_to_node(node_name).items():
+                self.on_monitor_exit(pid, proc.pid_, ref, noconnection)
+            proc.forget_monitors_from_node(node_name)
 
-    async def _link_exit(self, sender: Pid, receiver: Pid, reason: Any) -> None:
-        """Deliver the exit signal of a link from ``sender`` to ``receiver``."""
+    def _link_exit(self, sender: Pid, receiver: Pid, reason: Any) -> Optional[_Queued]:
+        """Deliver the exit signal of a link from ``sender`` to ``receiver``,
+        or queue it for the receiver's node."""
         if receiver.is_local_to(self):
             self.on_link_exit(sender, receiver, reason)
-        else:
-            await self.dist_command(
-                receiver_node=receiver.node_name_,
-                message=("exit", sender, receiver, reason),
-            )
+            return None
+        node = receiver.node_name_
+        return node, self._dist_enqueue(node, ("exit", sender, receiver, reason))
 
     def monitor_process(
         self,
@@ -856,10 +983,7 @@ class Node:
         self, origin_pid: Pid, target_pid: Pid, ref: Reference
     ) -> Reference:
         monitor_msg = ("monitor_p", origin_pid, target_pid, ref)
-        dc_task = self.dist_command(
-            receiver_node=target_pid.node_name_, message=monitor_msg
-        )
-        self._start_task(dc_task)
+        self._dist_enqueue(target_pid.node_name_, monitor_msg)
 
         # if the origin is local, register monitor in it. Remote pids are
         # handled by the remote
@@ -926,6 +1050,14 @@ class Node:
             receiver_node=target_pid.node_name_, message=monitor_msg
         )
 
+    def on_demonitor(
+        self, origin_pid: Pid, target: Union[Atom, Pid], ref: Reference
+    ) -> None:
+        """A DEMONITOR_P signal: the remote ``origin_pid`` removes its
+        monitor ``ref`` on the local ``target``, if that is still there."""
+        if self.where_is_process(target) is not None:
+            self._demonitor_local_process(origin_pid, self.where_is(target), ref)
+
     def on_monitor_exit(
         self, monitored: Union[Atom, Pid], owner: Pid, ref: Reference, reason: Any
     ) -> None:
@@ -949,23 +1081,15 @@ class Node:
             if proc is not None:
                 proc.remove_monitored_by(pid=origin, ref=ref)
             return
-        self._start_task(self._send_demonitor(origin, target, ref))
+        # If the other node is gone, the monitor went with it.
+        self._dist_enqueue(target.node_name_, ("demonitor_p", origin, target, ref))
 
-    async def _send_demonitor(self, origin: Pid, target: Pid, ref: Reference) -> None:
-        try:
-            await self.dist_command(
-                receiver_node=target.node_name_,
-                message=("demonitor_p", origin, target, ref),
-            )
-        except (NodeException, EPMDConnectionError, DistributionError) as e:
-            # The other node is gone, and the monitor with it.
-            LOG.info("Demonitor %s -> %s not sent: %s", origin, target, e)
-
-    def _start_task(self, coro: Coroutine[Any, Any, None]) -> None:
+    def _start_task(self, coro: Coroutine[Any, Any, None]) -> "asyncio.Task[None]":
         """Run ``coro`` in a task that the node keeps until it is done."""
         task = self._event_loop.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     def _demonitor_local_process(
         self, origin_pid: Pid, target_pid: Pid, ref: Reference
@@ -1003,6 +1127,9 @@ class Node:
         for dproto in self.dist_nodes_.values():
             dproto.destroy()
         self.dist_nodes_.clear()
+        for pending in self._dist_pending.values():
+            pending.done_.cancel()
+        self._dist_pending.clear()
 
         self.dist_.destroy()
         self._loop_task.cancel()
@@ -1018,77 +1145,34 @@ class Node:
         del self
 
     def exit_process(self, sender: Optional[Pid], receiver: Pid, reason: Any) -> None:
-        """Delivers exit message to a local or remote process."""
-
-        exit_task = self._send_exit_signal(
-            sender=sender,
-            receiver=receiver,
-            reason=reason,
-            dist_protocol_message="exit2",
-        )
-        self._start_task(exit_task)
+        """Send an exit signal (Erlang's ``exit/2``) to a local or remote
+        process. One to another node is queued behind what was sent there
+        before; nothing waits."""
+        if receiver.is_local_to(self):
+            recvp = self.processes_.get(receiver, None)
+            if recvp is not None:
+                recvp.exit(reason=reason)
+            return
+        message = ("exit2", sender, receiver, reason)
+        self._dist_enqueue(receiver.node_name_, message)
 
     def send_monitor_exit(
         self, monitored: Union[Atom, Pid], owner: Pid, ref: Reference, reason: Any
     ) -> None:
         """Tell the remote ``owner`` of a monitor that ``monitored`` (a local
-        process, or the name it was monitored by) is down: MONITOR_P_EXIT."""
-        self._start_task(self._send_monitor_exit(monitored, owner, ref, reason))
-
-    async def _send_monitor_exit(
-        self, monitored: Union[Atom, Pid], owner: Pid, ref: Reference, reason: Any
-    ) -> None:
-        try:
-            await self.dist_command(
-                receiver_node=owner.node_name_,
-                message=("monitor_p_exit", monitored, owner, ref, reason),
-            )
-        except (NodeException, EPMDConnectionError, DistributionError) as e:
-            # The other node is gone; its monitor ended with 'noconnection'.
-            LOG.info("Monitor exit %s -> %s not sent: %s", monitored, owner, e)
+        process, or the name it was monitored by) is down: MONITOR_P_EXIT.
+        If that node is gone, its monitor ended with 'noconnection'."""
+        message = ("monitor_p_exit", monitored, owner, ref, reason)
+        self._dist_enqueue(owner.node_name_, message)
 
     def send_link_exit_notification(
         self, sender: Optional[Pid], receiver: Pid, reason: Any
     ) -> None:
-        link_exit_task = self._send_link_exit_notification(sender, receiver, reason)
-        self._start_task(link_exit_task)
-
-    async def _send_link_exit_notification(
-        self, sender: Optional[Pid], receiver: Pid, reason: Any
-    ) -> None:
-        """Delivers exit message due to a linked process dead to a local
-        or remote process."""
-        if sender is None:
-            return
-        try:
-            await self._link_exit(sender=sender, receiver=receiver, reason=reason)
-        except (NodeException, EPMDConnectionError, DistributionError) as e:
-            # The other node is gone; it sees 'noconnection' for the link.
-            LOG.info("Exit signal %s -> %s not sent: %s", sender, receiver, e)
-
-    async def _send_exit_signal(
-        self,
-        sender: Optional[Pid],
-        receiver: Pid,
-        reason: Any,
-        dist_protocol_message: str = "exit",
-    ) -> None:
-        """Deliver local or remote exit signal to a process.
-
-        :param dist_protocol_message: Defines message which is sent to the
-            dist_proto protocol and then converted to an integer. EXIT is
-            used for link exits, and EXIT2 is used for triggering remote
-            exits.
-        """
-        if receiver.is_local_to(self):
-            recvp = self.processes_.get(receiver, None)
-            if recvp is None:
-                return  # can't kill that which doesn't exist
-            recvp.exit(reason=reason)
-        else:
-            # This is a remote Pid, so send something remotely
-            distm = (dist_protocol_message, sender, receiver, reason)
-            await self.dist_command(receiver_node=receiver.node_name_, message=distm)
+        """Deliver the exit signal of a link from ``sender``, which exits,
+        to a local or remote process. If the receiver's node is gone, it saw
+        'noconnection' for the link."""
+        if sender is not None:
+            self._link_exit(sender=sender, receiver=receiver, reason=reason)
 
     def get_loop(self) -> asyncio.AbstractEventLoop:
         return self._event_loop

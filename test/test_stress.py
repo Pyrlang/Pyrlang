@@ -96,9 +96,12 @@ def release_pair(
     tmp_path_factory: pytest.TempPathFactory,
     _prepared: dict[str, Otp],
 ) -> tuple[Otp, Otp]:
-    """The oldest and the newest release, each with py_eval and
-    stress_driver compiled."""
-    sources = ERL_SOURCES + [STRESS_DIR / "stress_driver.erl"]
+    """The oldest and the newest release, each with py_eval,
+    stress_driver and overload_driver compiled."""
+    sources = ERL_SOURCES + [
+        STRESS_DIR / "stress_driver.erl",
+        STRESS_DIR / "overload_driver.erl",
+    ]
     pair = []
     for release in request.param:
         if release.label not in _prepared:
@@ -171,6 +174,14 @@ class PyPeer:
     async def ready(self) -> None:
         await asyncio.wait_for(asyncio.to_thread(self._line, "READY "), TIMEOUT)
 
+    async def blocks(self) -> int:
+        """The memory blocks its Python has allocated."""
+        assert self.proc_.stdin is not None
+        self.proc_.stdin.write("blocks\n")
+        self.proc_.stdin.flush()
+        line = await asyncio.wait_for(asyncio.to_thread(self._line, "BLOCKS "), TIMEOUT)
+        return int(line)
+
     async def stop(self) -> dict[str, Any]:
         """Close its input; its report."""
         assert self.proc_.stdin is not None
@@ -231,6 +242,24 @@ async def _eval_all(beams: list[ErlNode], expr: str, timeout: float) -> list[str
     )
 
 
+# What a test adds to a stress run (test_overload.py: a node that a fault
+# hits while the patterns run). The base class adds nothing.
+class Extra:
+    async def setup(self, node: Any, peer: PyPeer) -> None:
+        """After the mesh is connected, before the traffic starts."""
+
+    async def run(self) -> list[str]:
+        """Runs while the traffic does; the problems it found."""
+        return []
+
+    def expected_error(self, text: str) -> bool:
+        """An ERROR record of a Pyrlang node that is not a problem."""
+        return False
+
+    def stop(self) -> None:
+        """Whatever happened, stop what setup started."""
+
+
 @pytest.fixture
 def epmd(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
     """The Python EPMD on a private port; ``ERL_EPMD_PORT`` is set to it."""
@@ -246,9 +275,10 @@ async def _run(
     peer_codec: str,
     epmd_port: int,
     tmp_path: Path,
+    extra: Extra = Extra(),
 ) -> list[dict[str, Any]]:
     """Run the patterns on the five-node mesh; the BEAM nodes' summaries.
-    Fails on anything wrong."""
+    Fails on anything wrong. ``extra`` runs alongside."""
     print("PYRLANG_STRESS_SEED=%d" % SEED)
     oldest, newest = pair
     args = (
@@ -265,13 +295,14 @@ async def _run(
         async with _watched_loop() as (py_errors, loop_errors):
             async with started_node(epmd_port, net_ticktime=NET_TICKTIME) as node:
                 own_codec = codec.co_impl.__name__.rsplit(".", 1)[1]
-                stress_procs.install(node, SEED, own_codec)
+                stress_procs.install(node, SEED, own_codec, watch=True)
                 await peer.ready()
                 for otp in (oldest, newest, newest):
                     beams.append(ErlNode(otp, epmd_port, args=args))
                 names = await _eval_all(beams, "node().", TIMEOUT)
                 assert names == ["'%s'" % b.name for b in beams]
                 await _mesh(node, peer, beams)
+                await extra.setup(node, peer)
                 releases = [
                     (b.name, o.major) for b, o in zip(beams, (oldest, newest, newest))
                 ]
@@ -286,11 +317,13 @@ async def _run(
                 assert (
                     await _eval_all(beams, "stress_driver:go().", TIMEOUT) == ["ok"] * 3
                 )
+                extra_task = asyncio.get_running_loop().create_task(extra.run())
                 wait_ms = (SECONDS + DRAIN) * 1000
                 done = await _eval_all(
                     beams, "stress_driver:wait_done(%d)." % wait_ms, wait_ms / 1000 + 30
                 )
                 assert done == ["ok"] * 3, _seeded("wait_done: %s" % done)
+                problems += await extra_task
                 paths = [tmp_path / ("beam%d.etf" % i) for i in range(3)]
                 collected = await asyncio.gather(
                     *(
@@ -304,9 +337,13 @@ async def _run(
                 )
                 assert list(collected) == ["ok"] * 3, _seeded("collect: %s" % collected)
                 report = await peer.stop()
-            problems += ["pytest node: %s" % e for e in py_errors]
+            problems += [
+                "pytest node: %s" % e for e in py_errors if not extra.expected_error(e)
+            ]
             problems += ["pytest node loop: %s" % e for e in loop_errors]
-        problems += ["py_peer: %s" % e for e in report["errors"]]
+        problems += [
+            "py_peer: %s" % e for e in report["errors"] if not extra.expected_error(e)
+        ]
         problems += ["py_peer loop: %s" % e for e in report["loop_errors"]]
         if report["codec"] != "term.%s_codec_impl" % (
             "py" if peer_codec == "python" else "native"
@@ -326,6 +363,7 @@ async def _run(
         )
         return summaries
     finally:
+        extra.stop()
         for b in beams:
             b.stop()
         peer.kill()

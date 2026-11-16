@@ -24,6 +24,7 @@ from term.atom import Atom
 from term.pid import Pid
 from term.reference import Reference
 
+from pyrlang import process
 from pyrlang.dist_proto import control, dist_header, handshake
 from pyrlang.dist_proto.flags import (
     DFLAG_ALIAS,
@@ -132,9 +133,6 @@ class BaseDistProtocol(asyncio.Protocol):
 
         self.addr_: Optional[Tuple[str, int]] = None
 
-        self.inbox_: asyncio.Queue[tuple[Any, ...]] = asyncio.Queue()
-        """ Inbox is used to ask the connection to do something. """
-
         self.peer_flags_ = 0
         self.peer_name_: Optional[str] = None
         self.my_challenge_: Optional[int] = None
@@ -144,13 +142,30 @@ class BaseDistProtocol(asyncio.Protocol):
 
         self.transport_: Optional[asyncio.Transport] = None
         self.unconsumed_data_ = bytearray()
-        """ Received bytes that do not make a whole packet yet. """
+        """ Received bytes that are not handled yet: not a whole packet, or
+            reading is paused. """
 
-        self.signal_tasks_: set[asyncio.Task[None]] = set()
-        """ Running handlers of incoming control messages. """
+        self.backlog_messages_ = 0
+        self.backlog_bytes_ = 0
+        """ Messages from this connection, and their bytes, that wait in
+            process inboxes (the receive backlog). """
 
-        self.inbox_task_: Optional[asyncio.Task[None]] = None
-        """ Runs listen_on_inbox while connected; cancelled on close. """
+        self.max_backlog_messages_ = 1
+        self.max_backlog_bytes_ = 1
+        """ Reading pauses at these; set from the node when connected. """
+
+        self.reading_paused_ = False
+        """ Reading is paused because the backlog is full. """
+
+        self.resume_scheduled_ = False
+
+        self.held_: Optional[list[tuple[Any, ...]]] = None
+        """ Signals held back while a spawned process starts. """
+
+        self.writable_ = asyncio.Event()
+        """ Set unless the transport asked us to stop writing
+            (``pause_writing``): its buffer is over the busy limit. """
+        self.writable_.set()
 
         self.tick_timer_: Optional[asyncio.TimerHandle] = None
         """ Fires every quarter of the net tick time while connected. """
@@ -184,15 +199,77 @@ class BaseDistProtocol(asyncio.Protocol):
         if self.tick_timer_ is not None:
             self.tick_timer_.cancel()
             self.tick_timer_ = None
-        if self.inbox_task_ is not None:
-            self.inbox_task_.cancel()
-            self.inbox_task_ = None
-        for task in self.signal_tasks_:
-            task.cancel()
-        self.signal_tasks_.clear()
+        self.writable_.set()  # nobody waits for a closed connection
         if self.transport_ is not None:
             self.transport_.close()
             self.transport_ = None
+
+    def pause_writing(self) -> None:
+        """The transport's buffer is over the busy limit (callback)."""
+        LOG.debug("Sending to %s is busy", self.peer_name_)
+        self.writable_.clear()
+
+    def resume_writing(self) -> None:
+        """The transport's buffer is below its low-water mark (callback)."""
+        LOG.debug("Sending to %s is no longer busy", self.peer_name_)
+        self.writable_.set()
+
+    async def wait_writable(self) -> None:
+        """Wait while the transport's buffer is over the busy limit."""
+        if not self.writable_.is_set():
+            await self.writable_.wait()
+
+    def backlog_add(self, nbytes: int) -> None:
+        """A message from this connection was put into a process inbox."""
+        self.backlog_messages_ += 1
+        self.backlog_bytes_ += nbytes
+
+    def backlog_release(self, nbytes: int) -> None:
+        """A process took a message from this connection out of its inbox
+        (or exited without taking it)."""
+        self.backlog_messages_ -= 1
+        self.backlog_bytes_ -= nbytes
+        if self.reading_paused_ and not self.resume_scheduled_ and self._backlog_low():
+            # Not from here: this runs inside a process's inbox read.
+            self.resume_scheduled_ = True
+            asyncio.get_running_loop().call_soon(self._resume_reading)
+
+    def _backlog_full(self) -> bool:
+        return (
+            self.backlog_messages_ >= self.max_backlog_messages_
+            or self.backlog_bytes_ >= self.max_backlog_bytes_
+        )
+
+    def _backlog_low(self) -> bool:
+        return (
+            self.backlog_messages_ <= self.max_backlog_messages_ // 2
+            and self.backlog_bytes_ <= self.max_backlog_bytes_ // 2
+        )
+
+    def _pause_reading(self) -> None:
+        """Stop reading until the backlog is down to half: the peer's
+        sending processes are suspended when its buffer for us fills."""
+        LOG.debug(
+            "Receive backlog from %s is full (%d messages, %d bytes): pausing",
+            self.peer_name_,
+            self.backlog_messages_,
+            self.backlog_bytes_,
+        )
+        self.reading_paused_ = True
+        if self.transport_ is not None:
+            self.transport_.pause_reading()
+
+    def _resume_reading(self) -> None:
+        self.resume_scheduled_ = False
+        if not self.reading_paused_ or self.transport_ is None:
+            return
+        LOG.debug("Receive backlog from %s is down: resuming", self.peer_name_)
+        self.reading_paused_ = False
+        # The peer was not silent: we did not read.
+        self.received_since_tick_ = True
+        self._handle_buffer()  # what was read before the pause
+        if not self.reading_paused_ and self.transport_ is not None:
+            self.transport_.resume_reading()
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         """Connection has been accepted and established (callback)."""
@@ -207,6 +284,9 @@ class BaseDistProtocol(asyncio.Protocol):
     def data_received(self, data: bytes) -> None:
         self.received_since_tick_ = True
         self.unconsumed_data_ += data
+        self._handle_buffer()
+
+    def _handle_buffer(self) -> None:
         try:
             self._consume_packets()
         except DistributionError as e:
@@ -221,15 +301,15 @@ class BaseDistProtocol(asyncio.Protocol):
         where someone waits for the handshake's outcome."""
 
     def _consume_packets(self) -> None:
-        """Hand every whole packet in the buffer to ``on_packet``. The
-        consumed bytes leave the buffer once, at the end: a read that holds
-        many packets, or a large packet that arrives in many reads, is not
-        copied again for each of them."""
+        """Hand every whole packet in the buffer to ``on_packet``, until the
+        receive backlog is full. The consumed bytes leave the buffer once, at
+        the end: a read that holds many packets, or a large packet that
+        arrives in many reads, is not copied again for each of them."""
         buf = self.unconsumed_data_
         pos = 0
         try:
             # The transport is gone if an earlier packet closed the connection.
-            while self.transport_ is not None:
+            while self.transport_ is not None and not self.reading_paused_:
                 # 2-byte packet lengths during the handshake, 4 afterwards.
                 size_len = self.packet_len_size_
                 if len(buf) - pos < size_len:
@@ -243,6 +323,8 @@ class BaseDistProtocol(asyncio.Protocol):
                     packet = bytes(view[start : start + pkt_size])
                 pos = start + pkt_size
                 self.on_packet(packet)
+                if self._backlog_full():
+                    self._pause_reading()
         finally:
             if self.unconsumed_data_ is buf:  # not replaced by destroy()
                 del buf[:pos]
@@ -297,9 +379,12 @@ class BaseDistProtocol(asyncio.Protocol):
         self.sent_since_tick_ = True
         self.transport_.write(msg)
 
-    async def on_passthrough_message(self, control_term: Any, msg_term: Any) -> None:
+    def on_passthrough_message(self, control_term: Any, msg_term: Any) -> None:
         """Act on a control message that ``control.check_control`` accepted
         (so its number, arity and element types are right) and its message.
+        Synchronous, so that the signals of a connection take effect in the
+        order they arrived; signals for other nodes are queued, not waited
+        for.
         """
         LOG.debug("Dist msg_t=%s; ctrl_t=%s", msg_term, control_term)
 
@@ -309,29 +394,37 @@ class BaseDistProtocol(asyncio.Protocol):
         n = self.get_node()
 
         if ctrl_msg_type == CONTROL_TERM_REG_SEND:
-            return await n.send(
+            n.send_nowait(
                 sender=control_term[1], receiver=control_term[3], message=msg_term
             )
 
         elif ctrl_msg_type == CONTROL_TERM_SEND:
-            return await n.send(sender=None, receiver=control_term[2], message=msg_term)
+            n.send_nowait(sender=None, receiver=control_term[2], message=msg_term)
 
         elif ctrl_msg_type == CONTROL_TERM_SEND_SENDER:
-            return await n.send(
+            n.send_nowait(
                 sender=control_term[1], receiver=control_term[2], message=msg_term
             )
 
         elif ctrl_msg_type == control.SPAWN_REQUEST:
             _, req_id, parent, _group_leader, mfa, options = control_term
-            spawned = n.on_spawn_request(
-                req_id, parent, mfa[0], mfa[1], options, msg_term
-            )
+            # In OTP the reply is the new process's first signal: what it
+            # sends to that node while it starts goes after the reply.
+            self.held_ = []
+            try:
+                spawned = n.on_spawn_request(
+                    req_id, parent, mfa[0], mfa[1], options, msg_term
+                )
+            finally:
+                held, self.held_ = self.held_, None
             reply = (control.SPAWN_REPLY, req_id, parent, spawned.flags, spawned.result)
             self._control_message(reply)
+            for m in held:
+                self.send_command(m)
             if spawned.exited:
                 # After the reply, like the signals of a process that lived.
                 if spawned.flags & control.SPAWN_REPLY_FLAG_MONITOR:
-                    self.inbox_.put_nowait(
+                    self.send_command(
                         (
                             "monitor_p_exit",
                             spawned.result,
@@ -341,9 +434,7 @@ class BaseDistProtocol(asyncio.Protocol):
                         )
                     )
                 if spawned.flags & control.SPAWN_REPLY_FLAG_LINK:
-                    self.inbox_.put_nowait(
-                        ("exit", spawned.result, parent, spawned.reason)
-                    )
+                    self.send_command(("exit", spawned.result, parent, spawned.reason))
 
         elif ctrl_msg_type == control.ALIAS_SEND:
             _, from_pid, alias = control_term
@@ -352,7 +443,7 @@ class BaseDistProtocol(asyncio.Protocol):
 
         elif ctrl_msg_type == CONTROL_TERM_LINK:
             _, from_pid, to_pid = control_term
-            await n.on_link(from_pid, to_pid)
+            n.on_link(from_pid, to_pid)
 
         elif ctrl_msg_type == CONTROL_TERM_UNLINK_ID:
             _, unlink_id, from_pid, to_pid = control_term
@@ -382,9 +473,8 @@ class BaseDistProtocol(asyncio.Protocol):
 
         elif ctrl_msg_type == CONTROL_TERM_DEMONITOR_P:
             _, sender, target, ref = control_term
-            if n.where_is_process(target) is not None:
-                # Else the monitored process is gone already, with its monitors.
-                await n.demonitor_process(origin_pid=sender, target=target, ref=ref)
+            # If the monitored process is gone, its monitors went with it.
+            n.on_demonitor(origin_pid=sender, target=target, ref=ref)
 
         elif ctrl_msg_type == CONTROL_TERM_EXIT:
             # Exit signal due to a link
@@ -404,22 +494,6 @@ class BaseDistProtocol(asyncio.Protocol):
             _, from_pid, to_pid, ref, reason = control_term
             if to_pid.is_local_to(n):
                 n.on_monitor_exit(from_pid, to_pid, ref, reason)
-
-    def _signal_done(self, task: "asyncio.Task[None]") -> None:
-        """A control message handler ended: one log line if it failed."""
-        self.signal_tasks_.discard(task)
-        if not task.cancelled() and task.exception() is not None:
-            LOG.error(
-                "Handling a control message from %s failed: %r",
-                self.peer_name_,
-                task.exception(),
-            )
-
-    async def listen_on_inbox(self) -> None:
-        while True:
-            msg = await self.inbox_.get()
-            self._handle_one_inbox_message(msg)
-            self.inbox_.task_done()
 
     def _start_ticking(self) -> None:
         """Start the tick timer of an established connection."""
@@ -442,7 +516,8 @@ class BaseDistProtocol(asyncio.Protocol):
         1.0 to 1.25 tick times of silence."""
         if self.transport_ is None or self.transport_.is_closing():
             return
-        if self.received_since_tick_:
+        if self.received_since_tick_ or self.reading_paused_:
+            # While we do not read, the peer's silence is not its fault.
             self.silent_ticks_ = 0
         else:
             self.silent_ticks_ += 1
@@ -461,7 +536,19 @@ class BaseDistProtocol(asyncio.Protocol):
         self.sent_since_tick_ = False
         self._schedule_tick()
 
-    def _handle_one_inbox_message(self, m: tuple[Any, ...]) -> None:
+    def send_command(self, m: tuple[Any, ...]) -> None:
+        """Send a signal to the peer now: ``("send", From, To, Msg)``,
+        ``("link", From, To)``, ... (see ``_write_command``). Dropped if the
+        connection is closing: the peer's processes see ``noconnection``."""
+        if self.transport_ is None or self.transport_.is_closing():
+            LOG.debug("Dropped %s to %s: connection closing", m[0], self.peer_name_)
+            return
+        if self.held_ is not None:
+            self.held_.append(m)
+            return
+        self._write_command(m)
+
+    def _write_command(self, m: tuple[Any, ...]) -> None:
         # Send a ('send', Dst, Msg) to deliver a message to the other side
         if m[0] == "send":
             _, from_pid, dst, msg = m
@@ -605,11 +692,15 @@ class BaseDistProtocol(asyncio.Protocol):
         if payload is not None:
             msg_term = control.decode_payload(payload, atoms, _decode_options)
 
-        task = asyncio.get_running_loop().create_task(
+        # Messages that end up in process inboxes count towards this
+        # connection's backlog until they are taken out.
+        process.delivering(self, len(message.data))
+        try:
             self.on_passthrough_message(control_term, msg_term)
-        )
-        self.signal_tasks_.add(task)
-        task.add_done_callback(self._signal_done)
+        except Exception:  # a message handler of a user's process failed
+            LOG.exception("Handling a control message from %s failed", self.peer_name_)
+        finally:
+            process.delivering(None)
         return b""
 
     def report_dist_connected(self) -> None:
@@ -636,9 +727,14 @@ class BaseDistProtocol(asyncio.Protocol):
             fragments=self.send_fragments_,
             max_fragmented_size=n.node_opts_.max_fragmented_size_,
         )
+        opts = n.node_opts_
+        self.max_backlog_messages_ = opts.recv_backlog_messages_
+        self.max_backlog_bytes_ = opts.recv_backlog_bytes_
+        if self.transport_ is not None:
+            # pause_writing above the busy limit, resume_writing below 1/4.
+            self.transport_.set_write_buffer_limits(high=opts.dist_buf_busy_limit_)
         n.register_dist_node(self.peer_name_, self)
         self._start_ticking()
-        self.inbox_task_ = n.get_loop().create_task(self.listen_on_inbox())
 
 
 __all__ = ["BaseDistProtocol"]

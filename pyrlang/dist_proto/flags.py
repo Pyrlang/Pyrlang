@@ -221,12 +221,23 @@ class DistributionFlags:
         dflags: int = DEFAULT_DFLAGS,
         net_ticktime: float = 60,
         max_fragmented_size: int = 256 * 1024 * 1024,
+        dist_buf_busy_limit: int = 1024 * 1024,
+        recv_backlog_messages: int = 10_000,
+        recv_backlog_bytes: int = 32 * 1024 * 1024,
     ) -> None:
         self.dflags_ = dflags
         self.cookie_ = cookie
         self.max_fragmented_size_ = max_fragmented_size
         """ Most bytes of unfinished fragmented messages held per connection;
             a peer that exceeds it is disconnected. """
+        self.dist_buf_busy_limit_ = dist_buf_busy_limit
+        """ Bytes waiting to be sent on one connection above which senders
+            that await wait; OTP's ``+zdbbl`` (``dist_buf_busy_limit``),
+            whose default is the same. """
+        self.recv_backlog_messages_ = recv_backlog_messages
+        self.recv_backlog_bytes_ = recv_backlog_bytes
+        """ Messages, and their bytes, that one connection may have in
+            process inboxes before reading from it pauses. """
         self.network_tick_time_ = net_ticktime
         """ Seconds; OTP's kernel parameter net_ticktime. A tick is sent every
             quarter of it on an idle connection, and a peer silent for this

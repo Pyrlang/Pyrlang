@@ -129,15 +129,28 @@ gone.
   running node (`net_kernel:set_net_ticktime/1,2`); Pyrlang takes
   `Node(net_ticktime=...)` once. A peer is given up after 1.0–1.25 tick
   times of silence, as in OTP with intensity 4.
-- **Signal order can break while a connection is being set up.** OTP
-  queues every signal to a node behind the pending connection. Pyrlang's
-  `Node.dist_command` waits for the setup before it queues, so a message
-  sent after the connection is up can overtake one that waited. Example:
-  `node.send_nowait(a, b_pid, "m1")` while node B is not connected yet,
-  then `await node.send(a, b_pid, "m2")` once the handshake has ended but
-  before the task of `m1` has run again: B gets `m2` first.
-  Why: found in PYRL-22 (its load tests connect the mesh before traffic);
-  fixed by PYRL-23.
+
+- **Reading from a connection pauses while its messages wait in process
+  inboxes.** OTP reads distribution input without limit; message queues
+  grow instead. Pyrlang stops reading from a connection once the messages
+  it put into inboxes, and no process has taken out yet, reach
+  `Node(recv_backlog_messages=...)` (10 000) or `recv_backlog_bytes`
+  (32 MiB), and reads again below half. Example: an Erlang process floods a
+  Python process that does not read → the Erlang sender is suspended
+  (`busy_dist_port`), and every other message from that node to any
+  Python process waits too. Why: by design (PYRL-23), so that a slow
+  Python process cannot exhaust the node's memory. Messages to passive
+  processes do not count: they are handled on arrival.
+- **A connection whose reading is paused is never given up for silence.**
+  The peer's ticks wait unread, so its silence is not counted; a peer that
+  dies meanwhile is noticed when reading resumes. OTP never pauses.
+- **Only awaited signals wait for a busy connection.** OTP suspends every
+  process that sends on a connection whose buffer is over `+zdbbl`;
+  `await Node.send` (and `link`, `unlink`, `dist_command`) wait the same
+  way, over `Node(dist_buf_busy_limit=...)` (1 MiB). `send_nowait`,
+  `link_nowait`, `exit_process`, monitors and everything Pyrlang sends by
+  itself (replies of passive processes, exit signals) never wait: their
+  data is buffered in memory. Why: sync code cannot wait.
 
 - **Priority is not kept.** A priority message (`erlang:send(Dest, Msg,
   [priority])`, OTP 28) or priority exit signal is taken like an ordinary
@@ -207,10 +220,6 @@ gone.
 - **A monitor is answered with `MONITOR_P_EXIT` only towards other nodes;**
   a Python process that monitors gets the `DOWN` tuple as a message, there
   being no monitor signal inside Pyrlang.
-- **Monitors are not told about a lost connection.** OTP delivers `DOWN`
-  with reason `noconnection` for monitors over a connection that goes
-  down; Pyrlang does this for links only. Why: not implemented yet;
-  PYRL-23.
 - **The obsolete `UNLINK` signal (4) is ignored,** as the protocol says
   for a node that advertises `DFLAG_UNLINK_ID`. OTP 25 (not 26+) would
   still act on it. Example: `{4, From, To}` → logged, the link stays.

@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import asyncio
+import collections
 import logging
-from typing import Any, Callable, Dict, Optional, Set, cast
+from typing import Any, Callable, Dict, Optional, Protocol, Set, cast
 
 from term.atom import Atom
 from term.pid import Pid
@@ -25,6 +26,61 @@ from pyrlang.node_db import NodeDB
 from pyrlang.pattern_match import Match
 
 LOG = logging.getLogger(__name__)
+
+
+# A connection that counts the messages it delivered into inboxes and that
+# no process has taken out yet (its receive backlog, for flow control).
+class BacklogOwner(Protocol):
+    def backlog_add(self, nbytes: int) -> None: ...
+
+    def backlog_release(self, nbytes: int) -> None: ...
+
+
+_claim: Optional[tuple[BacklogOwner, int]] = None
+""" The connection whose message is being delivered right now, and the
+    message's size. Every message put into an ``_Inbox`` meanwhile counts
+    towards that connection's backlog. Deliveries are synchronous, so the
+    connection sets this around each one (``delivering``). """
+
+
+def delivering(owner: Optional[BacklogOwner], nbytes: int = 0) -> None:
+    """Make messages put into inboxes from now on count towards the backlog
+    of ``owner`` (None: towards no connection)."""
+    global _claim
+    _claim = None if owner is None else (owner, nbytes)
+
+
+# A process inbox that remembers which messages came from a connection, and
+# tells the connection when a process takes one out.
+class _Inbox(asyncio.Queue[Any]):
+    _claims: "collections.deque[Optional[tuple[BacklogOwner, int]]]"
+
+    def _init(self, maxsize: int) -> None:
+        super()._init(maxsize)
+        self._claims = collections.deque()
+
+    def _put(self, item: Any) -> None:
+        super()._put(item)
+        claim = _claim
+        self._claims.append(claim)
+        if claim is not None:
+            claim[0].backlog_add(claim[1])
+
+    def _get(self) -> Any:
+        item = super()._get()
+        claim = self._claims.popleft()
+        if claim is not None:
+            claim[0].backlog_release(claim[1])
+        return item
+
+    def release_claims(self) -> None:
+        """The messages still inside no longer hold their connections back
+        (the process is gone and will never take them)."""
+        claims, self._claims = self._claims, collections.deque()
+        for claim in claims:
+            if claim is not None:
+                claim[0].backlog_release(claim[1])
+            self._claims.append(None)
 
 
 class Process:
@@ -71,9 +127,11 @@ class Process:
         self.node_name_: str = node_obj.node_name_
         """ Convenience field to see the Node  """
 
-        self.inbox_: asyncio.Queue[Any] = asyncio.Queue()
+        self.inbox_: asyncio.Queue[Any] = _Inbox()
         """ Message queue. Messages are detected by the ``_run``
-            loop and handled one by one in ``handle_one_inbox_message()``. 
+            loop and handled one by one in ``handle_one_inbox_message()``.
+            Messages from another node that wait here hold back reading from
+            that node's connection once there are too many (see ``Node``).
         """
 
         self.inbox_rejects_: asyncio.Queue[Any] = asyncio.Queue()
@@ -275,6 +333,17 @@ class Process:
         active or being unlinked."""
         return {pid for pid in self._links if pid.node_name_ == node_name}
 
+    def monitors_to_node(self, node_name: str) -> Dict[Reference, Pid]:
+        """The monitors this process holds on processes of ``node_name``."""
+        return {r: p for r, p in self._monitors.items() if p.node_name_ == node_name}
+
+    def forget_monitors_from_node(self, node_name: str) -> None:
+        """The connection to ``node_name`` is gone: the monitors its
+        processes held on this one end without a message, as in OTP."""
+        self._monitored_by = {
+            r: p for r, p in self._monitored_by.items() if p.node_name_ != node_name
+        }
+
     def add_link(self, pid: Pid) -> None:
         """Links pid to this process.
         Please use Node method :py:meth:`~pyrlang.node.Node.link` for proper
@@ -355,6 +424,8 @@ class Process:
             reason = Atom("normal")
 
         self.is_exiting_ = True
+        if isinstance(self.inbox_, _Inbox):
+            self.inbox_.release_claims()
         self._release_monitors()
         self._trigger_monitors(reason)
         self._trigger_links(reason)

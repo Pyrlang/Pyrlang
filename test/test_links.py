@@ -153,6 +153,51 @@ async def test_disconnect_gives_noconnection(pair: Pair) -> None:
 
 
 @pytest.mark.asyncio
+async def test_disconnect_gives_noconnection_down(pair: Pair) -> None:
+    """Monitors over a lost connection fire once with ``noconnection`` on
+    the Python side; the Erlang side's monitors on Python processes end."""
+    await pair.meet()
+    watcher = Mailbox()
+    ref = pair.node.monitor_process(origin_pid=watcher.pid_, target=pair.erl_pid)
+    await pair.eval("ErlMon = monitor(process, Py).")
+
+    def erl_monitors() -> list[Pid]:
+        return [p for p in pair.proc.monitored_by().values() if p == pair.erl_pid]
+
+    await eventually(lambda: erl_monitors() != [], "no Erlang monitor")
+    await pair.eval("erlang:disconnect_node('%s')." % pair.node.node_name_)
+    down = await asyncio.wait_for(watcher.messages_.get(), TIMEOUT)
+    assert down == (
+        Atom("DOWN"),
+        ref,
+        Atom("process"),
+        pair.erl_pid,
+        Atom("noconnection"),
+    )
+    assert watcher.monitors() == {}
+    await eventually(lambda: erl_monitors() == [], "Erlang monitor left")
+    erl_down = "receive {'DOWN', ErlMon, process, Py, R} -> R after 5000 -> none end."
+    assert await pair.eval(erl_down) == "noconnection"
+    # The connection comes back for new traffic; nothing fires twice.
+    await pair.node.send(watcher.pid_, pair.erl_pid, Atom("again"))
+    assert await pair.eval("receive again -> ok after 5000 -> none end.") == "ok"
+    await asyncio.sleep(0.2)
+    assert watcher.messages_.empty()
+
+
+@pytest.mark.asyncio
+async def test_monitor_unreachable_node_gives_noconnection(py_node: Node) -> None:
+    """A monitor on a process of a node that cannot be reached fires with
+    ``noconnection``, as ``erlang:monitor/2`` documents."""
+    watcher = Mailbox()
+    ghost = Pid(node_name="ghost@127.0.0.1", id=1, serial=0, creation=4)
+    ref = py_node.monitor_process(origin_pid=watcher.pid_, target=ghost)
+    down = await asyncio.wait_for(watcher.messages_.get(), TIMEOUT)
+    assert down == (Atom("DOWN"), ref, Atom("process"), ghost, Atom("noconnection"))
+    assert watcher.monitors() == {}
+
+
+@pytest.mark.asyncio
 async def test_link_to_dead(pair: Pair) -> None:
     # From distribution_SUITE:link_to_dead, in both directions
     await pair.meet()

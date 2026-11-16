@@ -6,9 +6,12 @@ own OS process.
 
 The node registers in the EPMD given by ``ERL_EPMD_PORT``, starts the
 processes of ``stress_procs.py`` and prints ``READY <node name>``. Erlang
-drives it from then on. When its standard input closes it prints one line
-``REPORT <json>`` (codec in use, ERROR records of the ``pyrlang`` loggers,
-calls to the event loop's exception handler) and exits.
+drives it from then on. For each input line ``blocks`` it prints ``BLOCKS
+<n>``, the memory blocks Python has allocated (``sys.getallocatedblocks()``
+after a garbage collection; PYRL-23 checks for leaks with it). When its
+standard input closes it prints one line ``REPORT <json>`` (codec in use,
+ERROR records of the ``pyrlang`` loggers, calls to the event loop's
+exception handler) and exits.
 
 ``--codec python`` blocks the native codec before ``term`` is imported, so
 that one test run mixes both codec implementations.
@@ -16,6 +19,7 @@ that one test run mixes both codec implementations.
 
 import argparse
 import asyncio
+import gc
 import json
 import logging
 import sys
@@ -55,8 +59,11 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         await node.wait_started()
         stress_procs.install(node, args.seed, args.codec)
         print("READY", node.node_name_, flush=True)
-        while await asyncio.to_thread(sys.stdin.readline):
-            pass  # until the test closes our standard input
+        # Until the test closes our standard input.
+        while line := await asyncio.to_thread(sys.stdin.readline):
+            if line.strip() == "blocks":
+                gc.collect()
+                print("BLOCKS", sys.getallocatedblocks(), flush=True)
     finally:
         node.destroy()
     return {

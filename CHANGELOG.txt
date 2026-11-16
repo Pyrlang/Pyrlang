@@ -1,5 +1,27 @@
 Unreleased
 ----------
+*   Flow control. Reading from a connection pauses while too many of its
+    messages wait in process inboxes (`Node(recv_backlog_messages=10_000,
+    recv_backlog_bytes=32 MiB)`), so the sending Erlang processes are
+    suspended instead of this node running out of memory; one slow process
+    holds back every message from that node. `await Node.send` (and
+    `link`, `unlink`, `dist_command`) wait while more than
+    `Node(dist_buf_busy_limit=1 MiB)` waits to be sent on the connection,
+    as OTP's `+zdbbl`; the `*_nowait` methods never wait.
+*   Monitors on processes of a node whose connection is lost, or cannot be
+    set up, fire once with `noconnection`, as in OTP (links did already);
+    monitors from that node's processes end.
+*   Fixed: signals sent while a connection was being set up could be
+    overtaken by later ones. Signals to a node are now queued in the order
+    sent, also while connecting, and go out first when the connection is up.
+*   `Node.send_nowait`, `link_nowait` and the new `unlink_nowait` act at
+    once instead of in a task: a local process has the message, and a
+    remote one's signal is queued, when they return. Their errors (a
+    remote alias without a sender, a bad receiver) are raised to the
+    caller. Messages to a node that cannot be reached are dropped and
+    logged; `await Node.send` raises as before.
+*   Incoming signals take effect in the order they arrive, without a task
+    per message. `Node.on_link` is no longer a coroutine.
 *   Fixed: a message to a registered Python process was dropped when it
     held an integer of more than 4300 decimal digits: the message was
     formatted for an INFO log line, and `str()` of such an integer raises.
