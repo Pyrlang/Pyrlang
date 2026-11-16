@@ -1,7 +1,7 @@
 # Changelog
 
-Unreleased
-----------
+2.0 (2026-11-16)
+----------------
 *   Documentation rebuilt (Sphinx, Furo, MyST) and rewritten for the current
     code; it moves to https://pyrlang.clau.se/pyrlang/ and generated HTML
     is no longer kept in the repository. The reference covers every module.
@@ -59,7 +59,7 @@ Unreleased
     `pyrlang.dist_proto` were set to INFO at import, and the environment
     variables `PYRLANG_LOG_LEVEL` and `PYRLANG_ENABLE_LOG_FORMAT` were
     applied. Call `pyrlang.util.start_pyrlang()` to apply them.
-*   Needs `pyrlang-term` 2026.1002a0 or newer.
+*   Needs `pyrlang-term` 2.0.0 or newer.
 *   Python 3.11 or newer is required (`requires-python` said 3.7; the code
     needed 3.9 already).
 *   `Node` must be created inside a running asyncio loop (it uses
