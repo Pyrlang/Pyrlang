@@ -102,6 +102,33 @@ native codec as a debug build (an editable install; a release wheel is
 faster), one run each. Treat the numbers as orders of magnitude for your
 own sizing, not as a benchmark.
 
+### Term codec
+
+Pyrlang encodes and decodes messages with
+[Term](https://github.com/Pyrlang/Term), which has a Python codec and a
+native codec written in Rust. Term's benchmark runs both, and Erlang/OTP's
+own `binary_to_term/1` and `term_to_binary/1`, over 14 workloads (control
+tuples, `gen_server` calls, lists, maps, binaries, pids, big integers, the
+test corpora). The table is the time of one call averaged over all
+workloads:
+
+| Operation | Python codec | Rust codec | OTP | Rust vs Python | OTP vs Rust |
+| --------- | -----------: | ---------: | --: | -------------: | ----------: |
+| Decode    | 8 403 µs | 718 µs | 265 µs | 11.7× faster | 2.7× faster |
+| Encode    | 5 058 µs | 744 µs | 140 µs | 6.8× faster  | 5.3× faster |
+| Both      | 6 730 µs | 731 µs | 203 µs | 9.2× faster  | 3.6× faster |
+
+A plain average is led by the largest workloads. Taken per workload
+(geometric mean), the Rust codec is 4.2× faster than the Python codec and
+OTP is 4.3× faster than the Rust codec; for small messages such as a
+control tuple OTP is 8.5 to 12.6× faster. OTP builds terms on a process heap,
+the codecs build Python objects, so this shows the distance to OTP rather
+than a like-for-like comparison.
+
+Setup: the same machine, one pinned core, CPython 3.13.13, Erlang/OTP
+29.1.2, a release build of the native codec. Term's README has the table
+per workload and the command to run it.
+
 ## Documentation
 
 Browse at https://pyrlang.github.io/Pyrlang/
