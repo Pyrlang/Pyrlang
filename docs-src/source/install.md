@@ -1,7 +1,7 @@
 # Installing
 
 Pyrlang needs Python 3.11 or newer. Its one dependency is
-[Term]({{ term_url }}) (`pyrlang-term` on PyPI).
+{{ term_site }} (`pyrlang-term` on PyPI).
 
 ## From PyPI
 
@@ -35,7 +35,7 @@ one from PyPI.
 
 - **An EPMD on the host.** A node registers its name and port in the Erlang
   Port Mapper Daemon. Erlang/OTP starts one with the first `erl -name ...`;
-  on a host without Erlang use [Epmd]({{ epmd_url }}) (`python -m epmd`), or
+  on a host without Erlang use {{ epmd_site }} (`python -m epmd`), or
   run [without EPMD](configuration.md#without-epmd).
 - **The same cookie** on every node that should connect.
 - **Full node names** (`name@host`): start Erlang with `-name`, not

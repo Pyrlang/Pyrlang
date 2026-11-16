@@ -1,7 +1,7 @@
 # Data types
 
-Messages are encoded and decoded by [Term]({{ term_url }}). Its
-[Data types]({{ term_url }}data_types.html) page has the full mapping in
+Messages are encoded and decoded by {{ term_site }}. Its
+{{ term_data_types }} page has the full mapping in
 both directions and the options of the codec; this page is what a Pyrlang
 user meets first.
 

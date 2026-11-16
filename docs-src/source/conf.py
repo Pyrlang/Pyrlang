@@ -88,9 +88,11 @@ intersphinx_mapping = {
 html_theme = "furo"
 html_title = "Pyrlang %s" % release
 html_baseurl = DOCS_BASE_URL + "/pyrlang/"
-# Addresses of the sibling sites, for the links on the index page.
+# Links to the sibling sites, for use in the pages as {{ term_site }}.
+# Whole links: MyST substitutes text, not the URL inside [text](url).
 myst_substitutions = {
-    "epmd_url": DOCS_BASE_URL + "/epmd/",
-    "term_url": DOCS_BASE_URL + "/term/",
+    "term_site": "[Term](%s/term/)" % DOCS_BASE_URL,
+    "epmd_site": "[Epmd](%s/epmd/)" % DOCS_BASE_URL,
+    "term_data_types": "[Data types](%s/term/data_types.html)" % DOCS_BASE_URL,
 }
 myst_enable_extensions = ["substitution"]

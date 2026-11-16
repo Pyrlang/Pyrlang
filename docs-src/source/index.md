@@ -16,10 +16,10 @@ and registered names, links, monitors, `gen_server:call`, `rpc:call`,
 Three projects work together and can be used apart:
 
 - Pyrlang: this project, the node.
-- [Term]({{ term_url }}): Erlang terms as Python values and the External
+- {{ term_site }}: Erlang terms as Python values and the External
   Term Format codec, in Python and in Rust. Pyrlang uses it for every
   message.
-- [Epmd]({{ epmd_url }}): an Erlang Port Mapper Daemon in Python, for hosts
+- {{ epmd_site }}: an Erlang Port Mapper Daemon in Python, for hosts
   without Erlang.
 
 ## A first node
