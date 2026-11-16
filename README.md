@@ -114,16 +114,17 @@ workloads:
 
 | Operation | Python codec | Rust codec | OTP | Rust vs Python | OTP vs Rust |
 | --------- | -----------: | ---------: | --: | -------------: | ----------: |
-| Decode    | 8 403 µs | 718 µs | 265 µs | 11.7× faster | 2.7× faster |
-| Encode    | 5 058 µs | 744 µs | 140 µs | 6.8× faster  | 5.3× faster |
-| Both      | 6 730 µs | 731 µs | 203 µs | 9.2× faster  | 3.6× faster |
+| Decode    | 7 766 µs | 398 µs | 252 µs | 19.5× faster | 1.6× faster |
+| Encode    | 4 605 µs | 253 µs | 133 µs | 18.2× faster | 1.9× faster |
+| Both      | 6 186 µs | 326 µs | 192 µs | 19.0× faster | 1.7× faster |
 
 A plain average is led by the largest workloads. Taken per workload
-(geometric mean), the Rust codec is 4.2× faster than the Python codec and
-OTP is 4.3× faster than the Rust codec; for small messages such as a
-control tuple OTP is 8.5 to 12.6× faster. OTP builds terms on a process heap,
-the codecs build Python objects, so this shows the distance to OTP rather
-than a like-for-like comparison.
+(geometric mean), the Rust codec is 9.9× faster than the Python codec and
+OTP is 1.8× faster than the Rust codec; for small messages such as a
+control tuple or a `gen_server` call OTP is 3.3 to 3.7× faster, and on no
+workload more than 10×. OTP builds terms on a process heap, the codecs
+build Python objects, so this shows the distance to OTP rather than a
+like-for-like comparison.
 
 Setup: the same machine, one pinned core, CPython 3.13.13, Erlang/OTP
 29.1.2, a release build of the native codec. Term's README has the table
