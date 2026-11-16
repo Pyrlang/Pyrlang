@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pyrlang: Erlang and Python together</title>
+<meta name="description" content="Documentation of Pyrlang, Term and Epmd: an Erlang node, the Erlang term codec and an EPMD server, in Python.">
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1c1c1f; --muted: #5c5c66; --line: #e2e2e8;
+    --link: #2757d6; --card: #f7f7fa;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #131416; --fg: #e8e8ec; --muted: #a0a0ab; --line: #2b2c31;
+      --link: #8fb0ff; --card: #1b1c20;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 44rem; margin: 0 auto; padding: 3rem 1rem 4rem; }
+  h1 { font-size: 2rem; margin: 0 0 .5rem; }
+  p.lead { color: var(--muted); margin: 0 0 2rem; }
+  ul { list-style: none; padding: 0; margin: 0; display: grid; gap: .75rem; }
+  li a {
+    display: block; padding: 1rem 1.1rem; border: 1px solid var(--line);
+    border-radius: .5rem; background: var(--card); color: inherit;
+    text-decoration: none;
+  }
+  li a:hover, li a:focus-visible { border-color: var(--link); }
+  li strong { color: var(--link); font-size: 1.1rem; }
+  li span { display: block; color: var(--muted); }
+  footer { margin-top: 2.5rem; color: var(--muted); font-size: .9rem; }
+  footer a { color: var(--link); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pyrlang</h1>
+  <p class="lead">Three Python projects for working with Erlang/OTP 25 to 29.
+  They work together and can be used apart.</p>
+  <ul>
+    <li><a href="pyrlang/"><strong>Pyrlang</strong>
+      <span>An Erlang node in Python on asyncio: messages, links, monitors,
+      gen_server and rpc calls between Python and Erlang.</span></a></li>
+    <li><a href="term/"><strong>Term</strong>
+      <span>Erlang terms as Python values and the External Term Format
+      codec, in Python and in Rust.</span></a></li>
+    <li><a href="epmd/"><strong>Epmd</strong>
+      <span>An Erlang Port Mapper Daemon in Python, for hosts without
+      Erlang.</span></a></li>
+  </ul>
+  <footer>Sources: <a href="https://github.com/Pyrlang">github.com/Pyrlang</a></footer>
+</main>
+</body>
+</html>

@@ -12,41 +12,38 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-""" The module implements incoming TCP dist_proto protocol (i.e. initiated
-    by another node with the help of EPMD). Protocol only performs handling of
-    incoming data, the socket is handled by the Async Engine (pyrlang.async).
+"""The module implements incoming TCP dist_proto protocol (i.e. initiated
+by another node with the help of EPMD). Protocol only performs handling of
+incoming data, the socket is handled by the Async Engine (pyrlang.async).
 """
 
 import logging
-import random
-import struct
+from typing import Optional
 
-from pyrlang.dist_proto import version
-from pyrlang.dist_proto.base_dist_protocol import BaseDistProtocol, \
-    DistributionError
-from term import util
+from pyrlang.dist_proto import flags, handshake
+from pyrlang.dist_proto.base_dist_protocol import BaseDistProtocol
 
 LOG = logging.getLogger(__name__)
 
 
-# LOG.setLevel(logging.INFO)
-
-
 class DistServerProtocol(BaseDistProtocol):
-    """ Protocol handles incoming connections from other nodes.
-    """
+    """Protocol handles incoming connections from other nodes."""
 
-    def __init__(self, node_name: str):
+    def __init__(self, node_name: str) -> None:
         super().__init__(node_name=node_name)
 
-    def connection_lost(self, exc):
+        self.alive_peer_ = ""
+        """ Name of the peer that was told 'alive' and has not answered. """
+
+    def connection_lost(self, exc: Optional[Exception]) -> None:
+        """The connection ended; its peer, if the handshake was over, is down."""
         super().connection_lost(exc)
         self.state_ = self.DISCONNECTED
 
     def on_packet(self, data: bytes) -> bytes:
-        """ Handle incoming dist_proto packet
+        """Handle incoming dist_proto packet
 
-            :param data: The packet after the header had been removed
+        :param data: The packet after the header had been removed
         """
         if self.state_ == self.CONNECTED:  # this goes first for perf reasons
             return self.on_packet_connected(data)
@@ -54,114 +51,115 @@ class DistServerProtocol(BaseDistProtocol):
         elif self.state_ == self.RECV_NAME:
             return self.on_packet_recvname(data)
 
-        elif self.state_ == self.WAIT_CHALLENGE_REPLY:
-            return self.on_packet_challengereply(data)
+        elif self.state_ == self.WAIT_ALIVE_REPLY:
+            return self.on_packet_alive_reply(data)
 
-        raise DistributionError("Unknown state for on_packet: %s" % self.state_)
+        # The only state left: destroy() stops packets for a closed connection.
+        return self.on_packet_challengereply(data)
+
+    def _send_status(self, status: str) -> None:
+        self._send_packet2(handshake.encode_status(handshake.Status(status)))
 
     def on_packet_recvname(self, data: bytes) -> bytes:
-        """ Handle RECV_NAME command, the first packet in a new connection. """
-        if data.startswith(b'n'):  # (version 5)
-            # Read peer dist_proto version and compare to ours
-            dist_vsn = util.u16(data[1:3])
-            if not version.check_valid_dist_version(dist_vsn):
-                self.raise_protocol_error(
-                    "Dist protocol version have: %s got: %d"
-                    % (str(version.DIST_VSN_PAIR), dist_vsn)
-                )
-                # raise
+        """Handle RECV_NAME command, the first packet in a new connection:
+        check the peer's flags and answer with a status, as
+        ``dist_util:handshake_other_started`` does."""
+        msg = handshake.decode_name(data)
+        LOG.info("RECV_NAME: %s (creation %d)", msg.name, msg.creation)
 
-            self.dist_vsn_ = dist_vsn
-            self.peer_flags_ = util.u32(data[3:7])
-            self.peer_name_ = data[7:].decode("latin1")
-            LOG.info("RECV_NAME: (version %d) %s", self.dist_vsn_, self.peer_name_)
+        self.peer_flags_ = flags.expand_mandatory_25(msg.flags)
+        missing = flags.missing_mandatory(self.peer_flags_)
+        if missing:
+            self._send_status("not_allowed")
+            return self.raise_protocol_error(
+                "Connection attempt from node %s rejected since it cannot "
+                "handle %s" % (msg.name, missing)
+            )
 
-        elif data.startswith(b'N'):  # (version 6)
-            self.dist_vsn_ = 6  # implicit
-            self.peer_flags_ = struct.unpack(">Q", data[1:9])[0]
-            creation = util.u32(data[9:13])
-            nlen = util.u16(data[13:15])
-            self.peer_name_ = data[15:15 + nlen].decode("latin1")
-            LOG.info("RECV_NAME: (version %d) %s (creation %d)",
-                     self.dist_vsn_, self.peer_name_, creation)
+        node = self.get_node()
+        if msg.name in node.dist_nodes_:
+            # Already connected to that node. It decides: 'true' if it lost
+            # the old connection without us noticing, else 'false'.
+            self.alive_peer_ = msg.name
+            self._send_status("alive")
+            self.state_ = self.WAIT_ALIVE_REPLY
+            return b""
 
-        else:
-            self.raise_protocol_error("Unexpected packet (expecting RECV_NAME)")
-            # raise
+        status = node.dist_.accept_pending(msg.name)
+        self._send_status(status)
+        if status == "nok":
+            # Simultaneous connect: our own connection to the peer goes on.
+            LOG.info("Status nok to %s: our connection to it wins", msg.name)
+            self.destroy()
+            return b""
 
-        # Report
-        self._send_packet2(b'sok')
+        self.peer_name_ = msg.name
+        self._start_challenge()
+        return b""
 
-        self.my_challenge_ = int(random.random() * 0x7fffffff)
+    def _start_challenge(self) -> None:
+        self.my_challenge_ = handshake.new_challenge()
         self._send_challenge(self.my_challenge_)
-
         self.state_ = self.WAIT_CHALLENGE_REPLY
 
-        return b''  # assume everything is consumed
+    def on_packet_alive_reply(self, data: bytes) -> bytes:
+        """The initiator's answer to status ``alive``
+        (``dist_util:recv_status_reply``)."""
+        status = handshake.decode_status(data).status
+        if status == "true":
+            # Go on; the old connection is closed once the cookie is checked.
+            self.peer_name_ = self.alive_peer_
+            self._start_challenge()
+            return b""
+        if status == "false":
+            LOG.info("%s keeps its old connection", self.alive_peer_)
+            self.destroy()
+            return b""
+        return self.raise_protocol_error(
+            "Handshake status %r where true or false is expected" % status
+        )
 
     def on_packet_challengereply(self, data: bytes) -> bytes:
-        if not data.startswith(b'r'):
-            return self.raise_protocol_error(
-                "Unexpected packet (expecting CHALLENGE_REPLY) %r" % data)
-
-        peers_challenge = util.u32(data, 1)
-        peer_digest = data[5:]
-        LOG.info("challengereply: peer's challenge %s", peers_challenge)
+        """The initiator's answer to our challenge and its own challenge:
+        check one, answer the other."""
+        msg = handshake.decode_challenge_reply(data)
 
         if self.my_challenge_ is None:
             return self.raise_protocol_error(
-                "In on_packet_challengereply: self.my_challenge_ is None [internal error]")
+                "In on_packet_challengereply: self.my_challenge_ is None [internal error]"
+            )
 
         my_cookie = self.get_node().node_opts_.cookie_
-        if not self.check_digest(digest=peer_digest,
-                                 challenge=self.my_challenge_,
-                                 cookie=my_cookie):
+        if not self.check_digest(
+            digest=msg.digest, challenge=self.my_challenge_, cookie=my_cookie
+        ):
             self.raise_protocol_error("Disallowed node connection (check the cookie)")
-            # raise
 
-        self._send_challenge_ack(peers_challenge, my_cookie)
+        self._send_challenge_ack(msg.challenge, my_cookie)
         self.packet_len_size_ = 4
         self.state_ = self.CONNECTED
         self.report_dist_connected()
 
-        # TODO: start timer with node_opts_.network_tick_time_
-
         LOG.info("Incoming dist established from %s", self.peer_name_)
-        return b''  # assume data is consumed
+        return b""
 
-    def _send_challenge(self, my_challenge):
-        if self.dist_vsn_ == 5:
-            n = self.get_node()
-            LOG.info("Sending challenge (our number is %d) %s"
-                     % (my_challenge, self.node_name_))
-            msg = b'n' \
-                  + struct.pack(">HII",
-                                self.dist_vsn_,
-                                n.node_opts_.dflags_,
-                                my_challenge) \
-                  + bytes(self.node_name_, "latin1")
-            self._send_packet2(msg)
+    def _send_challenge(self, my_challenge: int) -> None:
+        n = self.get_node()
+        msg = handshake.Challenge(
+            flags=n.node_opts_.dflags_,
+            challenge=my_challenge,
+            creation=n.dist_.creation_,
+            name=self.node_name_,
+        )
+        self._send_packet2(handshake.encode_challenge(msg))
 
-        elif self.dist_vsn_ == 6:
-            n = self.get_node()
-            LOG.info("Sending challenge (our number is %d) %s"
-                     % (my_challenge, self.node_name_))
-            name = bytes(self.node_name_, "latin1")
-            msg = b'N' \
-                  + struct.pack(">QIIH",
-                                n.node_opts_.dflags_,
-                                my_challenge,
-                                n.dist_.creation_,
-                                len(name)) \
-                  + name
-            self._send_packet2(msg)
-
-    def _send_challenge_ack(self, peers_challenge: int, cookie: str):
-        """ After cookie has been verified, send the confirmation by digesting
-            our cookie with the remote challenge
+    def _send_challenge_ack(self, peers_challenge: int, cookie: str) -> None:
+        """After cookie has been verified, send the confirmation by digesting
+        our cookie with the remote challenge
         """
         digest = DistServerProtocol.make_digest(peers_challenge, cookie)
-        self._send_packet2(b'a' + digest)
+        ack = handshake.ChallengeAck(digest)
+        self._send_packet2(handshake.encode_challenge_ack(ack))
 
 
-__all__ = ['DistServerProtocol']
+__all__ = ["DistServerProtocol"]

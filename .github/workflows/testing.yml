@@ -1,0 +1,126 @@
+# Format, type check and test (plan step PYRL-20): the checks AGENTS.md
+# requires before every commit, on every supported Python, and real OTP
+# releases talking to Pyrlang.
+#
+# pyrlang-term and the Python EPMD are developed in sibling repositories and
+# are installed from their default branches, next to this one, as in the
+# development workspace.
+
+name: Testing
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: Format and type check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pyrlang-src
+      - uses: actions/checkout@v4
+        with:
+          repository: Pyrlang/Term
+          path: term-src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      # rustup reads the channel from term-src/rust-toolchain.toml.
+      - name: Rust toolchain
+        run: rustup toolchain install
+        working-directory: term-src
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install black isort mypy pytest pytest-asyncio
+          python -m pip install -e term-src --config-settings editable_mode=compat
+          python -m pip install --no-deps -e pyrlang-src
+      - run: black --check .
+        working-directory: pyrlang-src
+      - run: isort --check .
+        working-directory: pyrlang-src
+      - run: mypy pyrlang
+        working-directory: pyrlang-src
+
+  test:
+    name: Python ${{ matrix.python }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pyrlang-src
+      - uses: actions/checkout@v4
+        with:
+          repository: Pyrlang/Term
+          path: term-src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Rust toolchain
+        run: rustup toolchain install
+        working-directory: term-src
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip pytest pytest-asyncio
+          python -m pip install -e term-src --config-settings editable_mode=compat
+          python -m pip install --no-deps -e pyrlang-src
+      # Tests that need no Erlang: stand-in peers on plain sockets.
+      - run: python -m pytest test -m "not erlang" -rs
+        working-directory: pyrlang-src
+
+  erlang:
+    name: OTP ${{ matrix.otp }} talks to Pyrlang (${{ matrix.epmd }} epmd)
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The supported peers (decision 1 in the upgrade plan).
+        otp: ["25", "26", "27", "28", "29"]
+        epmd: [otp]
+        # Once more on the Python EPMD (the sibling repository Epmd is
+        # tested by this run), newest release only.
+        include:
+          - otp: "29"
+            epmd: python
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pyrlang-src
+      - uses: actions/checkout@v4
+        with:
+          repository: Pyrlang/Term
+          path: term-src
+      # The Python EPMD: some tests run against it as well as OTP's epmd.
+      - uses: actions/checkout@v4
+        with:
+          repository: Pyrlang/Epmd
+          path: Epmd
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ matrix.otp }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Rust toolchain
+        run: rustup toolchain install
+        working-directory: term-src
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip pytest pytest-asyncio
+          python -m pip install -e term-src --config-settings editable_mode=compat
+          python -c "import term.native_codec_impl"
+          python -m pip install --no-deps -e Epmd
+          python -m pip install --no-deps -e pyrlang-src
+      # erl, erlc and epmd from setup-beam are on PATH (test/conftest.py).
+      - run: python -m pytest test -m erlang -rs --epmd=${{ matrix.epmd }}
+        working-directory: pyrlang-src

@@ -12,38 +12,92 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-""" The module implements outgoing TCP dist_proto connection (i.e. initiated
-    by our node to another node with the help of EPMD).
+"""The module implements outgoing TCP dist_proto connection (i.e. initiated
+by our node to another node with the help of EPMD).
 """
+
 import asyncio
 import logging
-import random
-import struct
+from typing import Optional
 
-from pyrlang.dist_proto import version
+from pyrlang.dist_proto import flags, handshake
 from pyrlang.dist_proto.base_dist_protocol import BaseDistProtocol
-from term import util
+from pyrlang.errors import (
+    ConnectionNotAllowedError,
+    DistributionError,
+    SimultaneousConnectError,
+)
 
 LOG = logging.getLogger(__name__)
-LOG.setLevel(logging.INFO)
 
 
 class DistClientProtocol(BaseDistProtocol):
-    """ Handles outgoing connections from our to other nodes. """
+    """Handles outgoing connections from our to other nodes."""
 
-    def __init__(self, node_name: str, dist_vsn: int):
+    def __init__(self, node_name: str, peer_name: str) -> None:
+        """:param peer_name: the node this connection is made to"""
         super().__init__(node_name=node_name)
-        self.dist_vsn_ = dist_vsn
+        self.peer_name_ = peer_name
 
-    def connection_made(self, transport: asyncio.BaseTransport):
+        self.asked_name_ = False
+        """ The name message asked the peer for a node name (DFLAG_NAME_ME). """
+
+        self.given_name_: Optional[handshake.Named] = None
+        """ The name and creation the peer gave; adopted by the node once
+            the cookie has checked out. """
+
+        self.handshake_done_: asyncio.Future[None] = (
+            asyncio.get_running_loop().create_future()
+        )
+        """ Done when the connection is established; carries the
+            DistributionError if the handshake fails. """
+        # Nobody may be waiting any more (a cancelled send): mark it seen.
+        self.handshake_done_.add_done_callback(
+            lambda done: None if done.cancelled() else done.exception()
+        )
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        """The TCP connection is up: send our name."""
         super().connection_made(transport)
         self._send_name()
         self.state_ = self.RECV_STATUS
 
-    def on_packet(self, data: bytes) -> bytes:
-        """ Handle incoming dist_proto packet
+    def connection_lost(self, exc: Optional[Exception]) -> None:
+        """The connection ended; a handshake still under way has failed."""
+        state = self.state_
+        super().connection_lost(exc)
+        if not self.handshake_done_.done():
+            self._handshake_failed(
+                DistributionError(
+                    "%s closed the connection during the handshake (%s); "
+                    "a wrong cookie ends like this" % (self.peer_name_, state)
+                )
+            )
 
-            :param data: The packet after the header had been removed
+    def _handshake_failed(self, error: DistributionError) -> None:
+        if not self.handshake_done_.done():
+            self.handshake_done_.set_exception(error)
+
+    def is_pending(self) -> bool:
+        """True while the handshake runs: our name was sent and the
+        connection is not established yet."""
+        return self.transport_ is not None and not self.handshake_done_.done()
+
+    def abandon(self) -> None:
+        """Give up this handshake: the peer's own connection to us is used
+        instead (simultaneous connect)."""
+        self._handshake_failed(
+            SimultaneousConnectError(
+                "Connection to %s dropped in favour of the one it made to us"
+                % self.peer_name_
+            )
+        )
+        self.destroy()
+
+    def on_packet(self, data: bytes) -> bytes:
+        """Handle incoming dist_proto packet
+
+        :param data: The packet after the header had been removed
         """
 
         if self.state_ == self.CONNECTED:
@@ -52,123 +106,145 @@ class DistClientProtocol(BaseDistProtocol):
         if self.state_ == self.RECV_STATUS:
             return self.on_packet_recvstatus(data)
 
-        elif self.state_ == self.RECV_CHALLENGE:
+        if self.state_ == self.RECV_CHALLENGE:
             return self.on_packet_recvchallenge(data)
 
-        elif self.state_ == self.RECV_CHALLENGE_ACK:
-            return self.on_packet_recvchallenge_ack(data)
+        # The only state left: destroy() stops packets for a closed connection.
+        return self.on_packet_recvchallenge_ack(data)
 
-        elif self.state_ == self.ALIVE:
-            return self.on_packet_alive(data)
-
-        return self.raise_protocol_error("Unknown state for on_packet: %s" % self.state_)
-
-    def _send_name(self):
-        """ Create and send first welcome packet. """
-
-        if self.dist_vsn_ == 5:
-            pkt = b'n' + \
-                  bytes(version.DIST_VSN_PAIR) + \
-                  util.to_u32(self.get_node().node_opts_.dflags_) + \
-                  bytes(self.node_name_, "latin-1")
-            LOG.info("send_name %s (name=%s)", pkt, self.node_name_)
-            self._send_packet2(pkt)
-
-        elif self.dist_vsn_ == 6:
-            n = self.get_node()
-            name = bytes(self.node_name_, "latin-1")
-            pkt = b'N' + \
-                  struct.pack(">Q", self.get_node().node_opts_.dflags_) + \
-                  util.to_u32(n.dist_.creation_) + \
-                  util.to_u16(len(name)) + \
-                  name
-            LOG.info("send_name %s (name=%s)", pkt, self.node_name_)
-            self._send_packet2(pkt)
+    def _send_name(self) -> None:
+        """Create and send first welcome packet."""
+        n = self.get_node()
+        if n.dist_.name_pending_:
+            # A node without a name sends its host only and creation 0, and
+            # is hidden (dist_util:publish_flag and send_name).
+            self.asked_name_ = True
+            msg = handshake.Name(
+                flags=(n.node_opts_.dflags_ & ~flags.DFLAG_PUBLISHED)
+                | flags.DFLAG_NAME_ME,
+                creation=0,
+                name=n.dist_.host_,
+            )
+        else:
+            msg = handshake.Name(
+                flags=n.node_opts_.dflags_,
+                creation=n.dist_.creation_,
+                name=self.node_name_,
+            )
+        LOG.info("send_name %s", msg)
+        self._send_packet2(handshake.encode_name(msg))
 
     def on_packet_recvstatus(self, data: bytes) -> bytes:
-        if chr(data[0]) != 's':
-            self.raise_protocol_error("Handshake 's' packet expected")
-            # raise
+        """The acceptor's verdict on our name (``dist_util:recv_status``)."""
+        status = handshake.decode_status(data).status
 
-        # a duplicate connection detected
-        if data.startswith(b'salive'):
-            self.state_ = self.ALIVE
-            return data[6:]  # cut after b'salive'
-
-        if data.startswith(b'sok_simultaneous'):
+        if self.asked_name_:
+            if status == "not_allowed":
+                raise ConnectionNotAllowedError(
+                    "%s answered not_allowed: it gives no dynamic node names "
+                    "to this node" % self.peer_name_
+                )
+            if status != "named:":
+                return self.raise_protocol_error(
+                    "Handshake status %r where named: is expected" % status
+                )
+            named = handshake.decode_named(data)
+            host = self.get_node().dist_.host_
+            if named.name.partition("@")[2] != host:
+                return self.raise_protocol_error(
+                    "%s named this node %s, which is not on host %s"
+                    % (self.peer_name_, named.name, host)
+                )
+            self.given_name_ = named
             self.state_ = self.RECV_CHALLENGE
-            return data[16:]  # cut after b'sok_simultaneous'
+            return b""
 
-        if data.startswith(b'sok'):
+        if status in ("ok", "ok_simultaneous"):
             self.state_ = self.RECV_CHALLENGE
-            return data[3:]  # cut after b'sok'
+            return b""
 
-        return self.raise_protocol_error("Handshake bad status: %r" % data)
+        if status == "alive":
+            # The peer still holds a connection to this node that we do not
+            # have (it broke on our side only): the new one replaces it.
+            self._send_packet2(handshake.encode_status(handshake.Status("true")))
+            self.state_ = self.RECV_CHALLENGE
+            return b""
 
-    def on_packet_alive(self, data: bytes) -> bytes:
-        if data.startswith(b'true'):
-            self.state_ = self.CONNECTED  # not sure if we have to challenge
-            return data[4:]
+        if status == "nok":
+            # Simultaneous connect and the peer's own attempt goes on; this
+            # connection ends without it being an error of the peer.
+            LOG.info("Status nok from %s: its connection to us wins", self.peer_name_)
+            self._handshake_failed(
+                SimultaneousConnectError(
+                    "%s answered nok: it is connecting to us at the same time"
+                    % self.peer_name_
+                )
+            )
+            self.destroy()
+            return b""
 
-        return self.raise_protocol_error("Duplicate connection denied")
+        if status == "not_allowed":
+            raise ConnectionNotAllowedError(
+                "%s answered not_allowed: this node lacks a distribution flag "
+                "it requires, or it does not allow this node" % self.peer_name_
+            )
+
+        # named: (not asked for), true, false
+        return self.raise_protocol_error(
+            "Handshake status %r is not expected here" % status
+        )
 
     def on_packet_recvchallenge(self, data: bytes) -> bytes:
-        if chr(data[0]) == 'n':  # (version 5)
-            # It seems that the peer in (data[1], data[2]) sends back our max/min version,
-            # and not its own max/min version (checked with OTP-22).
-            # Not a problem because we already determined what version to use (dist_vsn_),
-            # and moreover in version 6 of the message the versions are not conveyed at all.
-            self.peer_flags_ = util.u32(data, 3)
-            challenge = util.u32(data, 7)
-            self.peer_name_ = data[11:].decode("latin1")
+        """The peer's challenge: answer it and challenge the peer."""
+        msg = handshake.decode_challenge(data)
+        if msg.name != self.peer_name_:
+            return self.raise_protocol_error(
+                "Connected to %s but the challenge comes from %s"
+                % (self.peer_name_, msg.name)
+            )
+        self.peer_flags_ = flags.expand_mandatory_25(msg.flags)
+        missing = flags.missing_mandatory(self.peer_flags_)
+        if missing:
+            return self.raise_protocol_error(
+                "Connection attempt to node %s aborted since it cannot handle %s"
+                % (self.peer_name_, missing)
+            )
 
-            self._send_challenge_reply(challenge)
+        self._send_challenge_reply(msg.challenge)
 
-            self.state_ = self.RECV_CHALLENGE_ACK
-            return b''  # assume everything is consumed?
+        self.state_ = self.RECV_CHALLENGE_ACK
+        return b""
 
-        elif chr(data[0]) == 'N':  # (version 6)
-            self.peer_flags_ = struct.unpack(">Q", data[1:9])[0]
-            challenge = util.u32(data[9:13])
-            creation = util.u32(data[13:17])
-            nlen = util.u16(data[17:19])
-            self.peer_name_ = data[19:19 + nlen].decode("latin1")
-
-            self._send_challenge_reply(challenge)
-
-            self.state_ = self.RECV_CHALLENGE_ACK
-            return b''  # assume everything is consumed?
-
-        else:
-            return self.raise_protocol_error("Handshake 'n' or 'N' packet expected")
-
-    def _send_challenge_reply(self, challenge: int):
+    def _send_challenge_reply(self, challenge: int) -> None:
         digest = self.make_digest(challenge, self.get_node().get_cookie())
-        self.my_challenge_ = int(random.random() * 0x7fffffff)
+        self.my_challenge_ = handshake.new_challenge()
 
-        pkt = b'r' + util.to_u32(self.my_challenge_) + digest
-        return self._send_packet2(pkt)
+        reply = handshake.ChallengeReply(challenge=self.my_challenge_, digest=digest)
+        return self._send_packet2(handshake.encode_challenge_reply(reply))
 
     def on_packet_recvchallenge_ack(self, data: bytes) -> bytes:
-        if chr(data[0]) != 'a':
-            self.raise_protocol_error("Handshake 'r' packet expected")
-            # raise
-
-        digest = data[1:]
+        """The peer's answer to our challenge: the connection is set up if it
+        is right."""
+        msg = handshake.decode_challenge_ack(data)
         if self.my_challenge_ is None:
             return self.raise_protocol_error(
-                "Receive challenge: Challenge was not set [internal error]")
-        if not self.check_digest(digest=digest,
-                                 challenge=self.my_challenge_,
-                                 cookie=self.get_node().get_cookie()):
+                "Receive challenge: Challenge was not set [internal error]"
+            )
+        if not self.check_digest(
+            digest=msg.digest,
+            challenge=self.my_challenge_,
+            cookie=self.get_node().get_cookie(),
+        ):
             return self.raise_protocol_error("Handshake digest verification failed")
 
+        if self.given_name_ is not None:
+            # As dist_util: the node takes its name when the connection is up.
+            self.get_node().adopt_name(self.given_name_.name, self.given_name_.creation)
+            self.node_name_ = self.given_name_.name
         self.packet_len_size_ = 4
         self.state_ = self.CONNECTED
         self.report_dist_connected()
+        self.handshake_done_.set_result(None)
 
-        # TODO: start timer with node_opts_.network_tick_time_
-
-        LOG.info("Outgoing dist connection: established with %s",
-                 self.peer_name_)
-        return b''  # assume everything is consumed?
+        LOG.info("Outgoing dist connection: established with %s", self.peer_name_)
+        return b""

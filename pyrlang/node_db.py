@@ -1,3 +1,11 @@
+"""The nodes of this Python process, by name."""
+
+import asyncio
+from typing import TYPE_CHECKING, Optional, Union, cast
+
+if TYPE_CHECKING:
+    from pyrlang.node import Node
+
 
 class NodeDB:
     """
@@ -9,30 +17,33 @@ class NodeDB:
     by default but still give some options if you really know what you're doing.
 
     """
-    __singleton = None
 
-    def __new__(cls):
+    __singleton: Optional["NodeDB"] = None
+
+    def __new__(cls) -> "NodeDB":
         if not cls.__singleton:
             cls.__singleton = super().__new__(cls)
         return cls.__singleton
 
-    def __init__(self):
-        self.__db = {}
-        self.__active_node = None
+    def __init__(self) -> None:
+        self.__db: dict[str, "Node"] = {}
+        self.__active_node: Optional[str] = None
 
-    def _get_key(self, in_data):
+    def _get_key(self, in_data: Union[str, "Node"]) -> str:
+        # Exact type check kept as it was: a str subclass such as Atom is not
+        # treated as a name.
         if type(in_data) == str:
             return in_data
         else:
-            return in_data.node_name_
+            return cast("Node", in_data).node_name_
 
-    def get_all(self):
+    def get_all(self) -> dict[str, "Node"]:
         """
         return the dict of registered nodes
         """
         return self.__db
 
-    def get(self, node_name=None):
+    def get(self, node_name: Union[str, "Node", None] = None) -> "Node":
         """
         Get the active node or the one specified
         """
@@ -45,20 +56,22 @@ class NodeDB:
             raise AttributeError(msg)
         return self.__db[node_name]
 
-    def get_loop(self, node_name=None):
+    def get_loop(
+        self, node_name: Union[str, "Node", None] = None
+    ) -> asyncio.AbstractEventLoop:
         """
         Get the event loop for the active node, or the one specified
         """
         return self.get(node_name).get_loop()
 
-    def register(self, node):
+    def register(self, node: "Node") -> None:
         """
         registers and sets the node as the active one
         """
         self.__db[self._get_key(node)] = node
         self.activate(node)
 
-    def activate(self, node):
+    def activate(self, node: Union[str, "Node"]) -> None:
         """
         set the node as active one.
 
@@ -66,14 +79,15 @@ class NodeDB:
         needs to be deactivated first
         """
         if self.__active_node is not None:
-            raise AttributeError("there is already an active node: "
-                                 "{}".format(self.__active_node))
+            raise AttributeError(
+                "there is already an active node: " "{}".format(self.__active_node)
+            )
         node_name = self._get_key(node)
         if node_name not in self.__db:
             raise AttributeError("node {} not in database".format(node))
         self.__active_node = node_name
 
-    def deactivate(self, node):
+    def deactivate(self, node: Union[str, "Node"]) -> None:
         """
         Remove the node as the active one
 
@@ -85,7 +99,7 @@ class NodeDB:
             raise AttributeError("{} is not the active node".format(node))
         self.__active_node = None
 
-    def remove(self, node):
+    def remove(self, node: Union[str, "Node"]) -> None:
         """
         Remove the node from the db
         """
@@ -93,4 +107,3 @@ class NodeDB:
         if key == self.__active_node:
             self.deactivate(node)
         self.__db.pop(key)
-

@@ -11,7 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from pyrlang.util import start_pyrlang
-from pyrlang.node import Node
+"""An Erlang node in Python on asyncio.
 
-start_pyrlang()
+Start with :py:class:`pyrlang.node.Node` and
+:py:class:`pyrlang.process.Process`.
+"""
+
+from pyrlang.node import Node

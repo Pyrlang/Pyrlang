@@ -1,44 +1,54 @@
-#
-# This example shows:
-# 1. Creating a Python object based on `Process` class, and registering it with
-#   a name.
-# 2. A remote node can send to this process by name or Pid.
-# 3. On incoming message MyProcess'es `handle_inbox` will find that there is a
-#   message and will call `handle_one_inbox_message` which is overridden here.
-# 4. There is no way to know sender unless you add return address into the msg.
-#
-# Steps:
-# 1. Run `make erlshell` or `erl -name erl@127.0.0.1 -setcookie COOKIE`
-# 2. Run `make example2` in another terminal
-# 3. In Erlang shell send a message `{my_process, 'py@127.0.0.1'} ! hello`
-#
+"""A Python process with a registered name that answers messages.
 
-import logging
+1. ``python examples/e02_registered_process.py`` (runs until interrupted)
+2. ``erl -name erl@127.0.0.1 -setcookie COOKIE``
+3. In the Erlang shell::
+
+       {my_process, 'py@127.0.0.1'} ! {self(), <<"hi">>}.
+       flush().
+
+   prints ``Shell got {echo,<<"hi">>}``.
+
+While the node runs, Erlang can also call Python functions on it::
+
+       rpc:call('py@127.0.0.1', math, sqrt, [16.0]).
+"""
+
+import asyncio
+from typing import Any
 
 from term import Atom
+
 from pyrlang.node import Node
 from pyrlang.process import Process
-from colors import color
-
-LOG = logging.getLogger(color("EXAMPLE2", fg='lime'))
-logging.getLogger("").setLevel(logging.DEBUG)
 
 
 class MyProcess(Process):
     def __init__(self) -> None:
-        Process.__init__(self)
-        self.get_node().register_name(self, Atom('my_process'))  # optional
-        LOG.info("Registering process - 'my_process'")
+        super().__init__()
+        self.get_node().register_name(self, Atom("my_process"))
 
-    def handle_one_inbox_message(self, msg):
-        LOG.info("Incoming %s", msg)
+    def handle_one_inbox_message(self, msg: Any) -> None:
+        # A message carries no sender: Erlang puts self() into the message.
+        if isinstance(msg, tuple) and len(msg) == 2:
+            sender, text = msg
+            self.get_node().send_nowait(
+                sender=self.pid_, receiver=sender, message=(Atom("echo"), text)
+            )
 
 
-def main():
-    n = Node(node_name="py@127.0.0.1", cookie="COOKIE")
-    MyProcess()
-    n.run()
+async def main(node_name: str = "py@127.0.0.1", cookie: str = "COOKIE") -> None:
+    node = Node(node_name=node_name, cookie=cookie)
+    try:
+        await node.wait_started()
+        MyProcess()
+        await asyncio.Event().wait()  # serve until cancelled
+    finally:
+        node.destroy()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
