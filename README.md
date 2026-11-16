@@ -83,28 +83,35 @@ checked on arrival; in the runs below none was lost, duplicated, reordered
 or altered, and every call was answered.
 
 Each Pyrlang node runs on one Python thread, which is the limit in every
-row: the Erlang schedulers stay mostly idle. Figures are totals over both
-Pyrlang nodes. One message is one Erlang `!` to or from a Pyrlang node; an
-echo is two.
+row: no Erlang scheduler was more than 41% busy. Figures are totals over
+both Pyrlang nodes. One message is one Erlang `!` to or from a Pyrlang
+node; an echo is two. The columns are Term's native codec as a debug build
+(what an editable install of Term builds) and as a release build (what a
+wheel or `pip install` from source builds). Latency is p50 / p99.
 
-| Traffic (one pattern at a time, small payloads) | Throughput | Latency p50 / p99 |
-| ------------------------------------------------ | ---------- | ----------------- |
-| Echo: Erlang processes send to a Python process, which sends each message back (8 in flight per sender) | 66 000 msgs/s | 5.7 ms / 7.1 ms per round trip |
-| Fan-out: Python processes send to Erlang processes | 59 000 msgs/s | — |
-| `gen_server:call` into a Python `GenServer`, and calls from Python through Erlang's `rex` | 16 000 calls/s | — |
-| Relay: Erlang → Python → (Python →) Erlang, acknowledged by the receiver | 23 000 msgs/s | 8.7 ms / 15.5 ms end to end |
+| Traffic | Debug build | Release build | Release vs debug |
+| ------- | ----------- | ------------- | ---------------: |
+| Echo: Erlang processes send to a Python process, which sends each message back (8 in flight per sender) | 77 000 msgs/s, 4.9 / 7.1 ms per round trip | 169 000 msgs/s, 2.2 / 3.9 ms | 2.2× |
+| Fan-out: Python processes send to Erlang processes | 79 000 msgs/s | 215 000 msgs/s | 2.7× |
+| `gen_server:call` into a Python `GenServer`, and calls from Python through Erlang's `rex` | 19 800 calls/s | 33 700 calls/s | 1.7× |
+| Relay: Erlang → Python → (Python →) Erlang, acknowledged by the receiver | 27 900 msgs/s, 7.2 / 13.6 ms end to end | 58 700 msgs/s, 3.4 / 6.8 ms | 2.1× |
+| Everything at once: all of the above, link/monitor churn, the full payload mix | 11 200 msgs/s, 284 MB/s | 24 900 msgs/s, 632 MB/s | 2.2× |
+| The same, the second Pyrlang node on Term's pure-Python codec | 8 400 msgs/s, 218 MB/s | 16 400 msgs/s, 429 MB/s | 2.0× |
+| The full payload mix alone, through echo and relays | 5 600 msgs/s, 330 MB/s | 13 400 msgs/s, 795 MB/s | 2.4× |
 
-With every pattern at once, plus link/monitor churn and the full payload
-mix (big integers, maps nested 1000 deep, binaries up to 8 MB, native
-records), the nodes move about 190 MB/s (8 000 msgs/s) with the native
-codec and about 150 MB/s (6 500 msgs/s) with the pure-Python codec. Echo
-latency is then 100 ms at p50 and 0.6 s (native) or 0.9 s (Python codec) at
-p99, because large messages queue behind each other.
+On average (geometric mean over the rows) a release build moves 2.2× the
+traffic of a debug build. The full payload mix has big integers, maps
+nested 1000 deep, binaries up to 8 MB and native records; with everything
+at once, echo latency is 58 ms at p50 and 441 ms at p99 with the debug
+build and 19 ms / 195 ms with the release build, because large messages
+queue behind each other.
 
-Setup: Intel Core i9-14900KF, WSL2 (Ubuntu 25.04), Python 3.13.3, Term's
-native codec as a debug build (an editable install; a release wheel is
-faster), one run each. Treat the numbers as orders of magnitude for your
-own sizing, not as a benchmark.
+Setup: Intel Core i9-14900KF, WSL2 (Ubuntu 25.04) with the WSL virtual
+machine limited to the eight performance cores (16 logical processors) and
+the tests pinned to them, CPython 3.13.13, the same seed for every run.
+Debug figures are the mean of two runs, which differed by at most 6%;
+release figures are one run. Treat the numbers as orders of magnitude for
+your own sizing, not as a benchmark.
 
 ### Term codec
 
