@@ -61,9 +61,10 @@ _SEQUENCE_OVERHEAD = 256
 _FRAGMENT_IDS = struct.Struct(">QQ")
 
 
-# One complete control message with its payload, as it arrived.
 @dataclass(frozen=True)
 class Message:
+    """One complete control message with its payload, as it arrived."""
+
     data: bytes  # the control message, then the payload if there is one
     # What ATOM_CACHE_REF indexes in the terms of ``data``, which then have
     # no 131 byte each; None for a pass-through packet (131 before each term).

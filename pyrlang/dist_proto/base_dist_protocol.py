@@ -282,6 +282,8 @@ class BaseDistProtocol(asyncio.Protocol):
         self.state_ = self.RECV_NAME
 
     def data_received(self, data: bytes) -> None:
+        """Bytes from the peer: split them into packets and handle each. A
+        malformed packet closes the connection."""
         self.received_since_tick_ = True
         self.unconsumed_data_ += data
         self._handle_buffer()
@@ -330,6 +332,9 @@ class BaseDistProtocol(asyncio.Protocol):
                 del buf[:pos]
 
     def on_packet(self, data: bytes) -> bytes:
+        """Handle one packet of the handshake.
+
+        :return: False to close the connection"""
         raise NotImplementedError()
 
     def get_node(self) -> "Node":
@@ -653,9 +658,13 @@ class BaseDistProtocol(asyncio.Protocol):
 
     @staticmethod
     def make_digest(challenge: int, cookie: str) -> bytes:
+        """The MD5 digest that answers ``challenge`` with ``cookie``."""
         return handshake.digest(challenge, cookie)
 
     def raise_protocol_error(self, msg: str) -> NoReturn:
+        """Give up the connection because of what the peer sent.
+
+        :raises DistributionError: always"""
         LOG.error("Error: %s (state %s)", msg, self.state_)
         raise DistributionError(msg=msg)
 
@@ -704,6 +713,8 @@ class BaseDistProtocol(asyncio.Protocol):
         return b""
 
     def report_dist_connected(self) -> None:
+        """The handshake is over: register the connection with the node and
+        start ticking."""
         assert self.peer_name_ is not None
         LOG.info("Connected to %s", self.peer_name_)
         # self._inform_local_node(('node_connected', self.peer_name_, self))

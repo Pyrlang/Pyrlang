@@ -150,6 +150,7 @@ class ErlangDistribution:
         return True
 
     async def run_dist_server(self) -> None:
+        """Start listening for connections from other nodes."""
         # start_distribution calls start_server first, which sets in_srv_.
         srv = cast(asyncio.AbstractServer, self.in_srv_)
         async with srv:
@@ -167,6 +168,7 @@ class ErlangDistribution:
         self.epmd_.close()
 
     def destroy(self) -> None:
+        """Stop listening and leave EPMD. Safe to call twice."""
         LOG.info("Stopping dist service")
         for task in self.connecting_.values():
             task.cancel()

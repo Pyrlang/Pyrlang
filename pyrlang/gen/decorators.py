@@ -37,6 +37,8 @@ LOG = logging.getLogger(__name__)
 
 
 def async_wrapper_factory(fun: _Handler) -> Callable[..., Coroutine[Any, Any, Any]]:
+    """A coroutine function that calls the plain function ``fun``."""
+
     async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
         return fun(*args, **kwargs)
 

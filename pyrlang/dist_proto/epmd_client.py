@@ -120,9 +120,10 @@ def encode_alive2_req(
     )
 
 
-# What EPMD knows about a registered node (a successful EPMD_PORT2_RESP).
 @dataclass(frozen=True)
 class Port2Resp:
+    """What EPMD knows about a registered node (a successful EPMD_PORT2_RESP)."""
+
     port: int
     node_type: int
     protocol: int

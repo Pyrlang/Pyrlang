@@ -11,6 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""The ``rex`` process and the calls of ``rpc`` and ``erpc``."""
+
 import logging
 import traceback
 from typing import Any
@@ -30,6 +32,11 @@ _CALLS = (Atom("call"), Atom("block_call"))
 
 
 class Rex(GenServer):
+    """The process registered as ``rex``: runs the calls that Erlang makes
+    with ``gen_server:call({rex, Node}, {call, M, F, A, GroupLeader})`` and
+    ``rpc:block_call``. (``rpc:call`` and ``erpc`` arrive as spawn requests
+    and are run by the node.)"""
+
     def __init__(self) -> None:
         super().__init__()
         self.get_node().register_name(self, Atom("rex"))
@@ -37,6 +44,8 @@ class Rex(GenServer):
     # RPC results are whatever the called Python function returns, hence Any.
     @call(1, pattern_match.always_match)
     async def handle_call(self, msg: Any) -> Any:
+        """Run ``{call, Module, Function, Args, GroupLeader}``; the result is
+        the reply."""
         # {call, M, F, A, GroupLeader} is what gen_server:call({rex, Node}, ...)
         # callers and old nodes send, {block_call, ...} is rpc:block_call/4.
         # rpc:call/4 does not come here: since OTP 23 it is erpc, a spawn
@@ -48,6 +57,7 @@ class Rex(GenServer):
 
     @cast(1, pattern_match.always_match)
     async def handle_cast(self, msg: Any) -> None:
+        """Run ``{cast, Module, Function, Args, GroupLeader}``."""
         if type(msg) != tuple or len(msg) != 5 or msg[0] != Atom("cast"):
             LOG.error("rex unknown cast msg: %s", msg)
             return
@@ -55,6 +65,7 @@ class Rex(GenServer):
 
     @info(1, pattern_match.always_match)
     async def handle_info(self, msg: Any) -> None:
+        """Answer the ``features_request`` of an Erlang ``rex``."""
         # {Pid, features_request}: OTP's rex asks what this one can do. The
         # only feature there is, erpc, is served through spawn requests.
         if type(msg) == tuple and len(msg) == 2 and msg[1] == Atom("features_request"):
@@ -70,6 +81,7 @@ class Rex(GenServer):
 
 
 def act_on_msg(msg: tuple[Any, ...]) -> Any:
+    """Run the call that a ``rex`` request tuple describes."""
     return apply(msg[1], msg[2], msg[3])
 
 
@@ -84,6 +96,11 @@ def apply(mod: Any, fun: Any, args: Any) -> Any:
 
 
 def execute(mod: str, fun: str, args: list[Term], traceback_depth: int = 5) -> Any:
+    """Import ``mod`` and call its ``fun`` with ``args``.
+
+    :param traceback_depth: frames of the traceback attached to an
+        exception
+    :return: what the function returns, or the exception it raised"""
     try:
         # we use fromlist so we get the deepest module back
         pmod = __import__(mod, fromlist=["no_use"])

@@ -11,6 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""Patterns for selective receive and for ``GenServer`` handlers."""
+
 import inspect
 import logging
 from typing import Any, Awaitable, Callable, Literal, Optional, Sequence, Union
@@ -37,10 +39,12 @@ def _make_pattern(p: Union["Pattern", _PatternSpec]) -> "Pattern":
 
 
 def always_match(_: Term) -> bool:
+    """A pattern function that accepts every message."""
     return True
 
 
 def handle_do_nothing(data: Term) -> Term:
+    """A handler that returns the message unchanged."""
     return data
 
 
@@ -107,4 +111,5 @@ class Match(object):
         return False
 
     def is_match(self, data: Any) -> Union[Pattern, Literal[False]]:
+        """The first pattern that matches ``data``, or False."""
         return self(data)

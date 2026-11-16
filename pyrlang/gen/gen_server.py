@@ -113,6 +113,15 @@ class GenServerMeta(type):
 
 
 class GenServer(Process, metaclass=GenServerMeta):
+    """A process that answers ``gen_server:call`` and ``gen_server:cast``
+    from Erlang and from Python.
+
+    Subclass it and mark handler methods with the decorators of
+    :py:mod:`pyrlang.gen.decorators`: ``@call(order, pattern)``,
+    ``@cast(order, pattern)`` and ``@info(order, pattern)``. A request goes
+    to the handler with the lowest ``order`` whose ``pattern`` (a function
+    of the request) is true. What a ``call`` handler returns is the reply."""
+
     # Set on each class by GenServerMeta.
     _call_match: Match
     _cast_match: Match
@@ -250,12 +259,18 @@ class GenServerInterface(object):
         return res
 
     async def call(self, request: Any, timeout: Optional[float] = 5) -> Any:
+        """``gen_server:call``: send ``request`` and wait for the reply.
+
+        :param timeout: seconds; None waits for ever
+        :raises pyrlang.errors.ProcessTimeoutError: no reply in time"""
         return await self._do_call(Atom("$gen_call"), request, timeout)
 
     async def cast(self, request: Any) -> None:
+        """``gen_server:cast``: send ``request``; there is no reply."""
         calling_pid = self._calling_process.pid_
         msg = (Atom("$gen_cast"), request)
         await self._node.send(calling_pid, self._destination_pid, msg)
 
     def cast_nowait(self, request: Any) -> None:
+        """As :py:meth:`cast`, from code that is not a coroutine."""
         self._node.get_loop().create_task(self.cast(request))

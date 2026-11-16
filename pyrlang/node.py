@@ -11,6 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""The node: processes, names, and connections to other nodes."""
+
 import asyncio
 import logging
 import socket
@@ -52,11 +54,13 @@ _NOPROC = Atom("noproc")
 _MAX_UNLINK_ID = (1 << 64) - 1
 
 
-# What became of a spawn request: the content of the SPAWN_REPLY and, for a
-# process that was over before the reply, the exit reason for its link and
-# monitor.
 @dataclass(frozen=True)
 class SpawnResult:
+    """What became of a spawn request: the content of the SPAWN_REPLY and, for a
+    process that was over before the reply, the exit reason for its link and
+    monitor.
+    """
+
     result: Union[Pid, Atom]  # the new pid, or why there is none
     flags: int = 0  # control.SPAWN_REPLY_FLAG_* that were set up
     exited: bool = False
@@ -80,26 +84,13 @@ _Queued = tuple[str, Optional["asyncio.Future[None]"]]
 
 
 class Node:
-    """Implements an Erlang node which has a network name, a dictionary of
-    processes and registers itself via EPMD.
-    Node handles the networking asynchronously.
+    """An Erlang node: it has a name on the network, keeps the Python
+    processes and their registered names, registers in EPMD, and connects to
+    other nodes as messages need it.
 
-    This is the root object of an Erlang node, it must be created first and
-    must outlive all other objects it manages, for them to be accessible
-    over the network.
-
-    Example:
-
-    1. Create an async engine adapter:
-        e = GeventEngine()  # located in `import Pyrlang`
-
-    2. Create a node class with a name and a cookie
-        ``node = Pyrlang.Node("py@127.0.0.1", "COOKIE", engine=e)``
-
-    3. Start it via the engine adapter ``e.start(node)``
-
-    4. Now anything that you do (for example an infinite loop with
-        ``e.sleep(1)`` in it, will give CPU time to the node.
+    Create it inside a running event loop, before any
+    :py:class:`~pyrlang.process.Process`, and call :py:meth:`destroy` when
+    done. One node can be active in a Python process at a time.
     """
 
     node_db = NodeDB()
@@ -333,6 +324,7 @@ class Node:
             )
 
     async def handle_signals(self) -> None:
+        """The node's own loop: lets processes act on their exit signals."""
         while self._signal_wakeups:
             if self.is_exiting_:
                 return  # destroy() has dropped the processes
@@ -343,10 +335,12 @@ class Node:
             await self.processes_[s_pid].handle_signals()
 
     def signal_wake_up(self, pid: Pid) -> None:
+        """A process has a signal waiting; have it handled soon."""
         self._signal_wakeups.add(pid)
         self._start_task(self.handle_signals())
 
     def on_exit_process(self, exiting_pid: Pid, reason: Any) -> None:
+        """A process has exited: forget it and its registered names."""
         LOG.info("Process %s exited with %s", exiting_pid, reason)
         del self.processes_[exiting_pid]
 
@@ -1153,7 +1147,10 @@ class Node:
             self._link_exit(sender=sender, receiver=receiver, reason=reason)
 
     def get_loop(self) -> asyncio.AbstractEventLoop:
+        """The event loop the node runs in."""
         return self._event_loop
 
     def run(self) -> None:
+        """Run the event loop until the node is destroyed. For a program
+        that does not use ``asyncio.run``."""
         self._event_loop.run_until_complete(self.__completed_future)

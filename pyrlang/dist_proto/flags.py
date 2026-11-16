@@ -245,4 +245,5 @@ class DistributionFlags:
             should use the same value. """
 
     def set_node_published(self) -> None:
+        """Announce the node as visible (not hidden)."""
         self.dflags_ |= DFLAG_PUBLISHED

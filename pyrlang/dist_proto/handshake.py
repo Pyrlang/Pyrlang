@@ -49,48 +49,56 @@ STATUSES = frozenset(
 )
 
 
-# send_name: the initiator introduces itself.
 @dataclass(frozen=True)
 class Name:
+    """send_name: the initiator introduces itself."""
+
     flags: int
     creation: int
     name: str
 
 
-# recv_status/send_status: the acceptor's verdict, or the initiator's
-# true/false answer to "alive".
 @dataclass(frozen=True)
 class Status:
+    """recv_status/send_status: the acceptor's verdict, or the initiator's
+    true/false answer to "alive".
+    """
+
     status: str
 
 
-# Status "named:": the name and creation an acceptor gives to an initiator
-# that asked for them with DFLAG_NAME_ME (dynamic node name, OTP 23).
 @dataclass(frozen=True)
 class Named:
+    """Status "named:": the name and creation an acceptor gives to an initiator
+    that asked for them with DFLAG_NAME_ME (dynamic node name, OTP 23).
+    """
+
     name: str
     creation: int
 
 
-# send_challenge: the acceptor introduces itself and challenges the initiator.
 @dataclass(frozen=True)
 class Challenge:
+    """send_challenge: the acceptor introduces itself and challenges the initiator."""
+
     flags: int
     challenge: int
     creation: int
     name: str
 
 
-# send_challenge_reply: the initiator's digest and its own challenge.
 @dataclass(frozen=True)
 class ChallengeReply:
+    """send_challenge_reply: the initiator's digest and its own challenge."""
+
     challenge: int
     digest: bytes
 
 
-# send_challenge_ack: the acceptor's digest of the initiator's challenge.
 @dataclass(frozen=True)
 class ChallengeAck:
+    """send_challenge_ack: the acceptor's digest of the initiator's challenge."""
+
     digest: bytes
 
 
@@ -184,6 +192,9 @@ def encode_name(msg: Name) -> bytes:
 
 
 def decode_name(data: bytes) -> Name:
+    """The initiator's name message.
+
+    :raises DistributionError: malformed"""
     _tag(data, b"N", "the name message")
     if len(data) < _NAME_HEAD.size:
         raise DistributionError("Handshake: name message of %d bytes" % len(data))
@@ -251,6 +262,9 @@ def encode_challenge(msg: Challenge) -> bytes:
 
 
 def decode_challenge(data: bytes) -> Challenge:
+    """The acceptor's challenge message.
+
+    :raises DistributionError: malformed"""
     _tag(data, b"N", "the challenge message")
     if len(data) < _CHALLENGE_HEAD.size:
         raise DistributionError("Handshake: challenge message of %d bytes" % len(data))
@@ -274,6 +288,9 @@ def encode_challenge_reply(msg: ChallengeReply) -> bytes:
 
 
 def decode_challenge_reply(data: bytes) -> ChallengeReply:
+    """The initiator's challenge reply.
+
+    :raises DistributionError: malformed"""
     _tag(data, b"r", "the challenge reply")
     if len(data) != _REPLY_HEAD.size + DIGEST_SIZE:
         raise DistributionError("Handshake: challenge reply of %d bytes" % len(data))
@@ -288,6 +305,9 @@ def encode_challenge_ack(msg: ChallengeAck) -> bytes:
 
 
 def decode_challenge_ack(data: bytes) -> ChallengeAck:
+    """The acceptor's challenge ack.
+
+    :raises DistributionError: malformed"""
     _tag(data, b"a", "the challenge ack")
     if len(data) != 1 + DIGEST_SIZE:
         raise DistributionError("Handshake: challenge ack of %d bytes" % len(data))

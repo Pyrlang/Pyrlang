@@ -57,11 +57,13 @@ class DistClientProtocol(BaseDistProtocol):
         )
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        """The TCP connection is up: send our name."""
         super().connection_made(transport)
         self._send_name()
         self.state_ = self.RECV_STATUS
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
+        """The connection ended; a handshake still under way has failed."""
         state = self.state_
         super().connection_lost(exc)
         if not self.handshake_done_.done():
@@ -193,6 +195,7 @@ class DistClientProtocol(BaseDistProtocol):
         )
 
     def on_packet_recvchallenge(self, data: bytes) -> bytes:
+        """The peer's challenge: answer it and challenge the peer."""
         msg = handshake.decode_challenge(data)
         if msg.name != self.peer_name_:
             return self.raise_protocol_error(
@@ -220,6 +223,8 @@ class DistClientProtocol(BaseDistProtocol):
         return self._send_packet2(handshake.encode_challenge_reply(reply))
 
     def on_packet_recvchallenge_ack(self, data: bytes) -> bytes:
+        """The peer's answer to our challenge: the connection is set up if it
+        is right."""
         msg = handshake.decode_challenge_ack(data)
         if self.my_challenge_ is None:
             return self.raise_protocol_error(

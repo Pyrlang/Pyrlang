@@ -11,6 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""Notebook calls: a process that keeps the results of calls made from
+Erlang (``py.erl``) for use in later calls.
+"""
+
 import logging
 from typing import Any, Dict, List, Sequence, Tuple, Union
 
@@ -102,14 +106,21 @@ class Notebook(GenServer):
         return Atom("ok"), result.__class__.__name__, index
 
     @call("nb_batch", 3)
-    def nb_batch(self, msg: Any) -> Tuple[Term, Term, Term]:
-        """Take a remote call from Erlang to execute batch of Python calls."""
+    def nb_batch(self, msg: Any) -> tuple[Term, ...]:
+        """Take a remote call from Erlang to execute batch of Python calls.
+
+        :return: ``{value, Result}`` of the last call when the batch is run
+            with ``immediate``, else ``{ok, TypeName, ValueId}`` of the stored
+            result, as :py:meth:`nb_call`
+        """
         batch = msg[1]
         param = msg[2]
         if not batch:
             return Atom("error"), Atom("batch_empty"), None
 
         call_imm = param[Atom("immediate")]
+        result: Term = None
+        last_result_name: Term = None
         for bitem in batch:
             call_path = bitem[Atom("path")]
             call_args = self._resolve_valuerefs_in_args(bitem[Atom("args")])
@@ -117,14 +128,11 @@ class Notebook(GenServer):
             call_ret = bitem[Atom("ret")]
 
             fn = self._resolve_path(call_path)
-            result: Term = fn(*call_args, **call_kwargs) if callable(fn) else None
-            last_result_name: Term = self._store_result_as(result, call_ret)
-        else:
-            result = None
-            last_result_name = None
+            result = fn(*call_args, **call_kwargs) if callable(fn) else None
+            last_result_name = self._store_result_as(result, call_ret)
 
         if call_imm:
-            return Atom("value"), result, None
+            return Atom("value"), result
 
         return Atom("ok"), result.__class__.__name__, last_result_name
 
@@ -238,6 +246,7 @@ class Notebook(GenServer):
 
     @call("exit")
     def handle_exit_call(self, msg: Any) -> Atom:
+        """Remote call from ``py.erl``: end the notebook."""
         reason = msg[1]
         self.exit(reason)
         return Atom("ok")

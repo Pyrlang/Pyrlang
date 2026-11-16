@@ -2,6 +2,16 @@
 
 Unreleased
 ----------
+*   Documentation rebuilt (Sphinx, Furo, MyST) and rewritten for the current
+    code; it moves to https://pyrlang.github.io/pyrlang/ and generated HTML
+    is no longer kept in the repository. The reference covers every module.
+*   New examples in `examples/` (`e01` to `e07`), each run by the tests
+    against real Erlang nodes; the old ones, which predate the current
+    API, are removed (links and monitors per direction, several Python
+    nodes, the Elixir client).
+*   Fixed: a notebook batch (`py:batch_run`) returned `undefined` instead
+    of the result of its last call, and a reply `py.erl` did not
+    understand.
 *   Flow control. Reading from a connection pauses while too many of its
     messages wait in process inboxes (`Node(recv_backlog_messages=10_000,
     recv_backlog_bytes=32 MiB)`), so the sending Erlang processes are

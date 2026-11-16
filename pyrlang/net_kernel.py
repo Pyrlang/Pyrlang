@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""The ``net_kernel`` process, which answers ``net_adm:ping``."""
 
 import logging
 
@@ -37,6 +38,7 @@ class NetKernel(GenServer):
         lambda msg: type(msg) == tuple and len(msg) == 2 and msg[0] == Atom("is_auth")
     )
     def is_auth(self, msg: Term) -> Atom:
+        """Answer ``{is_auth, Node}``, the call behind ``net_adm:ping``."""
         return Atom("yes")
 
 

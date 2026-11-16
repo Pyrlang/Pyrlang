@@ -36,6 +36,7 @@ class DistServerProtocol(BaseDistProtocol):
         """ Name of the peer that was told 'alive' and has not answered. """
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
+        """The connection ended; its peer, if the handshake was over, is down."""
         super().connection_lost(exc)
         self.state_ = self.DISCONNECTED
 
@@ -119,6 +120,8 @@ class DistServerProtocol(BaseDistProtocol):
         )
 
     def on_packet_challengereply(self, data: bytes) -> bytes:
+        """The initiator's answer to our challenge and its own challenge:
+        check one, answer the other."""
         msg = handshake.decode_challenge_reply(data)
 
         if self.my_challenge_ is None:

@@ -1,3 +1,5 @@
+"""The nodes of this Python process, by name."""
+
 import asyncio
 from typing import TYPE_CHECKING, Optional, Union, cast
 
