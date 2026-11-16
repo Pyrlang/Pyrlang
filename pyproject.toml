@@ -47,7 +47,7 @@ docs = [
 
 [project.urls]
 Homepage = "https://github.com/Pyrlang/Pyrlang/"
-Documentation = "https://pyrlang.github.io/pyrlang/"
+Documentation = "https://pyrlang.clau.se/pyrlang/"
 
 [tool.bumpver]
 current_version = "2023.1001-alpha"

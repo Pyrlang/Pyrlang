@@ -3,7 +3,7 @@
 Unreleased
 ----------
 *   Documentation rebuilt (Sphinx, Furo, MyST) and rewritten for the current
-    code; it moves to https://pyrlang.github.io/pyrlang/ and generated HTML
+    code; it moves to https://pyrlang.clau.se/pyrlang/ and generated HTML
     is no longer kept in the repository. The reference covers every module.
 *   New examples in `examples/` (`e01` to `e07`), each run by the tests
     against real Erlang nodes; the old ones, which predate the current

@@ -136,7 +136,7 @@ per workload and the command to run it.
 
 ## Documentation
 
-https://pyrlang.github.io/pyrlang/ has the guide with runnable examples, the
+https://pyrlang.clau.se/pyrlang/ has the guide with runnable examples, the
 API reference and the list of known differences from an Erlang node. The
 sources are in `docs-src/`; `make docs` builds them (Sphinx).
 
