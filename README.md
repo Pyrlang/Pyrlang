@@ -67,9 +67,11 @@ installed, otherwise its pure-Python one.
 
 Every term type that an Erlang/OTP 29 node sends by default can be decoded
 and encoded, including V4 pids, ports and references, bitstrings, export
-funs and native records. Where Pyrlang knowingly behaves differently from
-an Erlang node, [KNOWN-DIFFERENCES.md](KNOWN-DIFFERENCES.md) lists it.
+funs and native records.
 <!-- compatibility-end -->
+
+Where Pyrlang knowingly behaves differently from an Erlang node,
+[KNOWN-DIFFERENCES.md](KNOWN-DIFFERENCES.md) lists it.
 
 ## Performance
 

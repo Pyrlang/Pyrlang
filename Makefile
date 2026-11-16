@@ -26,6 +26,11 @@ notebook:
 docs:
 	$(PY) -m sphinx -W --keep-going -b html docs-src/source docs-src/build/html
 
+# Publish docs-src/build/html (docs-src/DEPLOY.md).
+.PHONY: docs-deploy
+docs-deploy:
+	tools/deploy-docs.sh
+
 # Tests that need no Erlang; see AGENTS.md for the interop matrix.
 .PHONY: test
 test:

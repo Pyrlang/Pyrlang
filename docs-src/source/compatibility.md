@@ -11,3 +11,6 @@
 :start-after: "### Distribution features"
 :end-before: <!-- compatibility-end -->
 ```
+
+Where Pyrlang knowingly behaves differently from an Erlang node,
+[Known differences](known-differences.md) lists it.
