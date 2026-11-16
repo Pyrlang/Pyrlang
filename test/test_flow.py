@@ -14,6 +14,7 @@ The load and fault versions of these are in ``test_overload.py``.
 import asyncio
 import os
 import signal
+import sys
 from typing import Any
 
 import pytest
@@ -99,6 +100,9 @@ async def _until(check: Any) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="suspending a process needs SIGSTOP"
+)
 async def test_send_waits_while_peer_does_not_read(
     py_node: Node, erl_node: ErlNode
 ) -> None:

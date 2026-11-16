@@ -10,62 +10,37 @@ longer tuple, and shows what Pyrlang sends.
 
 import asyncio
 import logging
-from typing import Any, Optional
 
 import pytest
-from conftest import TIMEOUT, Mailbox, Otp, Pair, eventually
-from raw_peer import PEER_FLAGS, FakeNode, RawPeer
-from term import Atom, Pid, Reference
+from conftest import (
+    DIST_LOGGER,
+    TIMEOUT,
+    TRACED,
+    Mailbox,
+    Pair,
+    SenderBox,
+    control_messages,
+    eventually,
+)
+from raw_peer import PEER_FLAGS, connect_peer
+from term import Atom, Reference
 
 from pyrlang.dist_proto import flags
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.node import Node
 from pyrlang.process import Process
 
 pytestmark = pytest.mark.erlang
 
-DIST_LOGGER = "pyrlang.dist_proto.base_dist_protocol"
+# The signal exists since OTP 28; older releases cannot send it.
+needs_altact = pytest.mark.otp(min=28, reason="ALTACT_SIG")
 
 # Flag bits of ALTACT_SIG_SEND, from erl_dist_protocol.
 PRIO, TOKEN, ALIAS, NAME, EXIT = 1, 2, 4, 8, 16
 
-# Erlang: run Expr with a seq_trace token set, then clear it.
-TRACED = (
-    "seq_trace:set_token(label, 17), seq_trace:set_token(send, true), "
-    "%s, seq_trace:set_token([]), ok."
-)
-
-
-@pytest.fixture
-def otp28(otp: Otp) -> Otp:
-    """Skips on releases that do not have the signal."""
-    if otp.major < 28:
-        pytest.skip("ALTACT_SIG needs OTP 28")
-    return otp
-
 
 def altact_flags(caplog: pytest.LogCaptureFixture) -> list[int]:
     """Flags of the ALTACT_SIG_SEND messages the node logged at DEBUG."""
-    found = []
-    for record in caplog.records:
-        if record.msg == "Dist msg_t=%s; ctrl_t=%s" and record.args:
-            control = record.args[1]  # type: ignore[index]  # (msg, control)
-            if control[0] == 37:
-                found.append(control[1])
-    return found
-
-
-# A passive process that records each message with its sender.
-class SenderBox(Process):
-    def __init__(self) -> None:
-        super().__init__(passive=True)
-        self.got_: asyncio.Queue[tuple[Optional[Pid], Any]] = asyncio.Queue()
-
-    def handle_message_from(self, sender: Optional[Pid], msg: Any) -> None:
-        self.got_.put_nowait((sender, msg))
-
-    async def next(self) -> tuple[Optional[Pid], Any]:
-        return await asyncio.wait_for(self.got_.get(), TIMEOUT)
+    return [c[1] for c in control_messages(caplog) if c[0] == 37]
 
 
 async def _introduce(pair: Pair, box: SenderBox) -> Reference:
@@ -88,10 +63,11 @@ async def _introduce(pair: Pair, box: SenderBox) -> Reference:
 #
 
 
+@needs_altact
 @pytest.mark.asyncio
 @pytest.mark.parametrize("traced", [False, True], ids=["plain", "seq_trace"])
 async def test_alias_send(
-    otp28: Otp, pair: Pair, caplog: pytest.LogCaptureFixture, traced: bool
+    pair: Pair, caplog: pytest.LogCaptureFixture, traced: bool
 ) -> None:
     """OTP 28+ sends a message for an alias as ALTACT_SIG_SEND."""
     caplog.set_level(logging.DEBUG, logger=DIST_LOGGER)
@@ -105,10 +81,11 @@ async def test_alias_send(
     assert altact_flags(caplog) == [ALIAS | (TOKEN if traced else 0)]
 
 
+@needs_altact
 @pytest.mark.asyncio
 @pytest.mark.parametrize("traced", [False, True], ids=["plain", "seq_trace"])
 async def test_priority_sends(
-    otp28: Otp, pair: Pair, caplog: pytest.LogCaptureFixture, traced: bool
+    pair: Pair, caplog: pytest.LogCaptureFixture, traced: bool
 ) -> None:
     """Priority messages to a pid, a registered name and an alias arrive
     (as ordinary messages: Pyrlang has no priority)."""
@@ -137,10 +114,11 @@ async def test_priority_sends(
     ]
 
 
+@needs_altact
 @pytest.mark.asyncio
 @pytest.mark.parametrize("traced", [False, True], ids=["plain", "seq_trace"])
 async def test_priority_exit(
-    otp28: Otp, pair: Pair, caplog: pytest.LogCaptureFixture, traced: bool
+    pair: Pair, caplog: pytest.LogCaptureFixture, traced: bool
 ) -> None:
     """``exit(Pid, Reason, [priority])`` ends a Python process."""
     caplog.set_level(logging.DEBUG, logger=DIST_LOGGER)
@@ -158,21 +136,12 @@ async def test_priority_exit(
 #
 
 
-async def _raw(node: Node, epmd_port: int, peer_flags: int) -> tuple[RawPeer, Pid]:
-    found = await EPMDClient.query_node(node.node_name_, epmd_port)
-    assert found is not None
-    peer = await RawPeer.connect(found[1])
-    name = FakeNode().name
-    await peer.handshake_as_initiator(name, peer_flags=peer_flags)
-    return peer, Pid(Atom(name), 7, 0, 1)
-
-
 @pytest.mark.asyncio
 async def test_every_message_form_is_delivered(py_node: Node, epmd_port: int) -> None:
     """To a pid, a name and an alias, with and without priority and token;
     reserved flag bits and further tuple elements are ignored, as OTP's
     dist.c says they must be."""
-    peer, remote = await _raw(py_node, epmd_port, PEER_FLAGS)
+    peer, remote = await connect_peer(py_node, epmd_port, PEER_FLAGS)
     box = SenderBox()
     py_node.register_name(box, Atom("box"))
     alias = box.alias()
@@ -207,7 +176,7 @@ async def test_every_message_form_is_delivered(py_node: Node, epmd_port: int) ->
 async def test_exit_signals(py_node: Node, epmd_port: int) -> None:
     """An exit signal to a pid, an alias and a name ends that process; the
     data after the control message is the reason."""
-    peer, remote = await _raw(py_node, epmd_port, PEER_FLAGS)
+    peer, remote = await connect_peer(py_node, epmd_port, PEER_FLAGS)
     by_pid, by_alias, by_name, by_token, bystander = (
         Process(passive=True) for _ in range(5)
     )
@@ -256,7 +225,7 @@ async def test_what_pyrlang_sends(
     """A message to an alias goes as ALTACT_SIG_SEND with the alias flag to
     a peer that has DFLAG_ALTACT_SIG (ALIAS_SEND goes away in OTP 30)."""
     peer_flags = PEER_FLAGS | flags.DFLAG_ALTACT_SIG | more_flags
-    peer, remote = await _raw(py_node, epmd_port, peer_flags)
+    peer, remote = await connect_peer(py_node, epmd_port, peer_flags)
     me = Process(passive=True).pid_
     alias = Reference(remote.node_name_, 1, b"\x00\x00\x00\x01\x00\x00\x00\x02")
     try:

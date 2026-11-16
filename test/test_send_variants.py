@@ -9,47 +9,31 @@ needs a peer without ``DFLAG_SEND_SENDER``) and shows what Pyrlang sends.
 
 import asyncio
 import logging
-from typing import Any, Optional
 
 import pytest
-from conftest import TIMEOUT, ErlNode, Mailbox, eventually
-from raw_peer import PEER_FLAGS, FakeNode, RawPeer
+from conftest import (
+    DIST_LOGGER,
+    TIMEOUT,
+    TRACED,
+    ErlNode,
+    Mailbox,
+    SenderBox,
+    control_messages,
+    eventually,
+)
+from raw_peer import PEER_FLAGS, connect_peer
 from term import Atom, Pid
 
 from pyrlang.dist_proto import flags
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.node import Node
 from pyrlang.process import Process
 
 pytestmark = pytest.mark.erlang
 
-# Erlang: run Expr with a seq_trace token set, then clear it.
-TRACED = (
-    "seq_trace:set_token(label, 17), seq_trace:set_token(send, true), "
-    "%s, seq_trace:set_token([]), ok."
-)
-
-
-# A passive process that records each message with its sender.
-class SenderBox(Process):
-    def __init__(self) -> None:
-        super().__init__(passive=True)
-        self.got_: asyncio.Queue[tuple[Optional[Pid], Any]] = asyncio.Queue()
-
-    def handle_message_from(self, sender: Optional[Pid], msg: Any) -> None:
-        self.got_.put_nowait((sender, msg))
-
-    async def next(self) -> tuple[Optional[Pid], Any]:
-        return await asyncio.wait_for(self.got_.get(), TIMEOUT)
-
 
 def _control_numbers(caplog: pytest.LogCaptureFixture) -> set[int]:
     """Numbers of the control messages the node logged at DEBUG."""
-    numbers = set()
-    for record in caplog.records:
-        if record.msg == "Dist msg_t=%s; ctrl_t=%s" and record.args:
-            numbers.add(record.args[1][0])  # type: ignore[index]  # (msg, control)
-    return numbers
+    return {c[0] for c in control_messages(caplog)}
 
 
 async def _meet(node: Node, erl_node: ErlNode, box: SenderBox) -> Pid:
@@ -73,7 +57,7 @@ async def test_sends_from_erlang(
     erl_node: ErlNode, py_node: Node, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A send to a pid arrives as SEND_SENDER (22) with the sender's pid."""
-    caplog.set_level(logging.DEBUG, logger="pyrlang.dist_proto.base_dist_protocol")
+    caplog.set_level(logging.DEBUG, logger=DIST_LOGGER)
     box = SenderBox()
     erl_pid = await _meet(py_node, erl_node, box)
     await asyncio.to_thread(erl_node.eval, "Py ! {direct, 1}, ok.")
@@ -87,7 +71,7 @@ async def test_sends_from_traced_process(
 ) -> None:
     """With a seq_trace token OTP sends SEND_SENDER_TT (23) and REG_SEND_TT
     (16); the messages and their senders arrive all the same."""
-    caplog.set_level(logging.DEBUG, logger="pyrlang.dist_proto.base_dist_protocol")
+    caplog.set_level(logging.DEBUG, logger=DIST_LOGGER)
     box = SenderBox()
     erl_pid = await _meet(py_node, erl_node, box)
     expr = TRACED % (
@@ -111,7 +95,7 @@ async def test_exits_from_traced_process(
     negotiated; EXIT_TT, 13, without it) but exit/2 without one
     (PAYLOAD_EXIT2, 26). EXIT_TT and EXIT2_TT are covered by the hand-driven
     peer below."""
-    caplog.set_level(logging.DEBUG, logger="pyrlang.dist_proto.base_dist_protocol")
+    caplog.set_level(logging.DEBUG, logger=DIST_LOGGER)
     box = SenderBox()
     erl_pid = await _meet(py_node, erl_node, box)
     down = Mailbox()
@@ -146,15 +130,6 @@ async def test_exits_from_traced_process(
 #
 
 
-async def _raw(node: Node, epmd_port: int, peer_flags: int) -> tuple[RawPeer, Pid]:
-    found = await EPMDClient.query_node(node.node_name_, epmd_port)
-    assert found is not None
-    peer = await RawPeer.connect(found[1])
-    name = FakeNode().name
-    await peer.handshake_as_initiator(name, peer_flags=peer_flags)
-    return peer, Pid(Atom(name), 7, 0, 1)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_flag", [True, False], ids=["SEND_SENDER", "no_flag"])
 async def test_what_pyrlang_sends(
@@ -163,7 +138,7 @@ async def test_what_pyrlang_sends(
     """To a pid: SEND_SENDER if the peer has the flag and the sender is
     known, else SEND. To a name: REG_SEND."""
     peer_flags = PEER_FLAGS | (flags.DFLAG_SEND_SENDER if has_flag else 0)
-    peer, remote = await _raw(py_node, epmd_port, peer_flags)
+    peer, remote = await connect_peer(py_node, epmd_port, peer_flags)
     me = Process(passive=True).pid_
     try:
         await py_node.send(sender=me, receiver=remote, message=Atom("a"))
@@ -186,7 +161,7 @@ async def test_what_pyrlang_sends(
 async def test_every_send_form_is_delivered(py_node: Node, epmd_port: int) -> None:
     """All six forms from a peer; the sender is known for all but SEND and
     SEND_TT, which have no sender field."""
-    peer, remote = await _raw(py_node, epmd_port, PEER_FLAGS)
+    peer, remote = await connect_peer(py_node, epmd_port, PEER_FLAGS)
     box = SenderBox()
     py_node.register_name(box, Atom("box"))
     token = (1, 17, 0, remote, 0)
@@ -213,7 +188,7 @@ async def test_every_send_form_is_delivered(py_node: Node, epmd_port: int) -> No
 @pytest.mark.asyncio
 async def test_exit_tt_forms(py_node: Node, epmd_port: int) -> None:
     """EXIT_TT needs an active link like EXIT; EXIT2_TT does not."""
-    peer, remote = await _raw(py_node, epmd_port, PEER_FLAGS)
+    peer, remote = await connect_peer(py_node, epmd_port, PEER_FLAGS)
     token = (1, 17, 0, remote, 0)
     unlinked, linked, killed = (Process(passive=True) for _ in range(3))
     try:

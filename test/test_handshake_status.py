@@ -21,11 +21,17 @@ from conftest import (
     Otp,
     unique_name,
 )
-from raw_peer import PEER_FLAGS, FakeNode, RawPeer, challenge_packet, name_packet
+from raw_peer import (
+    PEER_FLAGS,
+    FakeNode,
+    RawPeer,
+    challenge_packet,
+    dist_port,
+    name_packet,
+)
 from term import Atom
 
 from pyrlang.dist_proto import flags
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.errors import (
     ConnectionNotAllowedError,
     DistributionError,
@@ -42,15 +48,8 @@ ECHO = (
 )
 
 
-async def _dist_port(node: Node, epmd_port: int) -> int:
-    """Where the node listens, as EPMD tells any peer."""
-    found = await EPMDClient.query_node(node.node_name_, epmd_port)
-    assert found is not None
-    return found[1]
-
-
 async def _connect(node: Node, epmd_port: int) -> RawPeer:
-    return await RawPeer.connect(await _dist_port(node, epmd_port))
+    return await RawPeer.connect(await dist_port(node, epmd_port))
 
 
 def _send(node: Node, peer_name: str, message: Any = 1) -> asyncio.Task[None]:

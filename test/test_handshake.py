@@ -21,23 +21,16 @@ from raw_peer import (
     RawPeer,
     challenge_packet,
     digest,
+    dist_port,
     name_packet,
 )
 from term import Atom, Pid, codec
 
 from pyrlang.dist_proto import flags
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.errors import EPMDConnectionError
 from pyrlang.node import Node
 
 pytestmark = pytest.mark.erlang
-
-
-async def _dist_port(node: Node, epmd_port: int) -> int:
-    """Where the node listens, as EPMD tells any peer."""
-    found = await EPMDClient.query_node(node.node_name_, epmd_port)
-    assert found is not None
-    return found[1]
 
 
 @pytest_asyncio.fixture
@@ -56,7 +49,7 @@ async def _assert_still_accepts(node: Node, epmd_port: int) -> None:
     sent over it arrives."""
     mailbox = Mailbox()
     node.register_name(mailbox, Atom("still_here"))
-    peer = await RawPeer.connect(await _dist_port(node, epmd_port))
+    peer = await RawPeer.connect(await dist_port(node, epmd_port))
     try:
         name = FakeNode().name
         await peer.handshake_as_initiator(name)
@@ -74,7 +67,7 @@ async def _assert_still_accepts(node: Node, epmd_port: int) -> None:
 @pytest.mark.asyncio
 async def test_whitebox_incoming(py_node: Node, epmd_port: int) -> None:
     # From erl_distribution_wb_SUITE:whitebox (pending_up_md5, first connection)
-    peer = await RawPeer.connect(await _dist_port(py_node, epmd_port))
+    peer = await RawPeer.connect(await dist_port(py_node, epmd_port))
     try:
         node_flags, creation, name = await peer.handshake_as_initiator(FakeNode().name)
         assert name == py_node.node_name_
@@ -99,7 +92,7 @@ async def test_peer_name(
     ``dist_util:recv_name`` (``list_to_atom`` of the bytes)."""
     mailbox = Mailbox()
     py_node.register_name(mailbox, Atom("box"))
-    peer = await RawPeer.connect(await _dist_port(py_node, epmd_port))
+    peer = await RawPeer.connect(await dist_port(py_node, epmd_port))
     try:
         name = prefix + FakeNode().name
         await peer.handshake_as_initiator(name, name_tail=tail)
@@ -148,7 +141,7 @@ BAD_NAMES = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", sorted(BAD_NAMES))
 async def test_bad_name_message(py_node: Node, epmd_port: int, case: str) -> None:
-    peer = await RawPeer.connect(await _dist_port(py_node, epmd_port))
+    peer = await RawPeer.connect(await dist_port(py_node, epmd_port))
     try:
         peer.send(BAD_NAMES[case])
         assert await peer.closed_by_node()
@@ -171,7 +164,7 @@ BAD_REPLIES = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", sorted(BAD_REPLIES))
 async def test_bad_challenge_reply(py_node: Node, epmd_port: int, case: str) -> None:
-    peer = await RawPeer.connect(await _dist_port(py_node, epmd_port))
+    peer = await RawPeer.connect(await dist_port(py_node, epmd_port))
     try:
         peer.send(name_packet(FakeNode().name))
         assert await peer.recv() == b"sok"

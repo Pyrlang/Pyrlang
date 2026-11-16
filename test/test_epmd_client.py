@@ -8,6 +8,7 @@ result, a reply in several TCP segments, a malformed one.
 
 import asyncio
 import contextlib
+import re
 import struct
 import subprocess
 import time
@@ -91,7 +92,18 @@ async def test_epmd_names_lists_the_node(otp: Otp, epmd_port: int) -> None:
             text=True,
             timeout=TIMEOUT,
         )
+        # From epmd_SUITE:names_stdout
+        assert "epmd: up and running on port %d" % epmd_port in out.stdout, out
         assert "name %s at port %d" % (alive, port) in out.stdout, out
+        dump = await asyncio.to_thread(
+            subprocess.run,
+            [otp.tool("epmd"), "-port", str(epmd_port), "-dump"],
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+        active = r"^active name     <%s> at port %d, fd = \d+$" % (alive, port)
+        assert re.search(active, dump.stdout, re.M), dump
         # The port really is the node's: something listens there.
         _, writer = await asyncio.open_connection("127.0.0.1", port)
         writer.close()
@@ -107,6 +119,16 @@ async def test_erlang_finds_the_node(erl_node: ErlNode, py_node: Node) -> None:
     )
     result = await asyncio.to_thread(erl_node.eval, expr)
     assert result == "{{port,%d,6},pong}" % py_node.dist_.in_port_, erl_node.log()
+    # Both nodes are in the EPMD's list. (names/0 would ask the address of
+    # the host name; the test's EPMDs listen on 127.0.0.1.)
+    listed = await asyncio.to_thread(
+        erl_node.eval, "{ok, Ns} = net_adm:names('127.0.0.1'), lists:sort(Ns)."
+    )
+    assert re.fullmatch(
+        r'\[\{"%s",\d+\},\{"%s",%d\}\]'
+        % (erl_node.name.split("@")[0], alive, py_node.dist_.in_port_),
+        listed,
+    ), listed
 
 
 @pytest.mark.erlang

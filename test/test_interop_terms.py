@@ -39,12 +39,11 @@ async def test_bitstring_echo(
     assert await erlang_side == "{<<5:7>>,<<1,2,3:4>>}", erl_node.log()
 
 
+@pytest.mark.otp(min=29, reason="native records")
 @pytest.mark.asyncio
-async def test_native_record_echo(otp: Otp, erl_node: ErlNode, py_node: Node) -> None:
+async def test_native_record_echo(erl_node: ErlNode, py_node: Node) -> None:
     """Native records arrive as ``Record`` and go back ``=:=`` (PYRL-16)."""
     # From native_record_SUITE:dist
-    if otp.major < 29:
-        pytest.skip("native records need OTP 29")
     mailbox = Mailbox()
     py_node.register_name(mailbox, Atom("records"))
     wait_ms = int(TIMEOUT * 1000)

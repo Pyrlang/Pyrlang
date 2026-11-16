@@ -13,12 +13,18 @@ import logging
 from typing import Any
 
 import pytest
-from conftest import TIMEOUT, Mailbox, Pair, eventually
-from raw_peer import PEER_FLAGS, FakeNode, RawPeer
-from term import Atom, Pid, Reference
+from conftest import (
+    DIST_LOGGER,
+    TIMEOUT,
+    Mailbox,
+    Pair,
+    control_messages,
+    eventually,
+)
+from raw_peer import PEER_FLAGS, connect_peer
+from term import Atom, Reference
 
 from pyrlang.dist_proto import flags
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.node import Node
 from pyrlang.process import Process
 
@@ -31,16 +37,12 @@ BIG_PY = (Atom("big"), b"x" * 100000, "\x01\x02\x03")
 
 def _numbers(caplog: pytest.LogCaptureFixture) -> set[int]:
     """Numbers of the control messages the node logged at DEBUG."""
-    numbers = set()
-    for record in caplog.records:
-        if record.msg == "Dist msg_t=%s; ctrl_t=%s" and record.args:
-            numbers.add(record.args[1][0])  # type: ignore[index]  # (msg, control)
-    return numbers
+    return {c[0] for c in control_messages(caplog)}
 
 
 @pytest.fixture
 def debug_log(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
-    caplog.set_level(logging.DEBUG, logger="pyrlang.dist_proto.base_dist_protocol")
+    caplog.set_level(logging.DEBUG, logger=DIST_LOGGER)
     return caplog
 
 
@@ -148,15 +150,6 @@ async def test_undefined_as_message(pair: Pair) -> None:
 #
 
 
-async def _raw(node: Node, epmd_port: int, peer_flags: int) -> tuple[RawPeer, Pid]:
-    found = await EPMDClient.query_node(node.node_name_, epmd_port)
-    assert found is not None
-    peer = await RawPeer.connect(found[1])
-    name = FakeNode().name
-    await peer.handshake_as_initiator(name, peer_flags=peer_flags)
-    return peer, Pid(Atom(name), 7, 0, 1)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_flag", [True, False], ids=["EXIT_PAYLOAD", "no_flag"])
 async def test_what_pyrlang_sends(
@@ -165,7 +158,7 @@ async def test_what_pyrlang_sends(
     """With the peer's flag the reason is the payload (24, 26, 28); without
     it the reason stays in the control tuple (3, 8, 21)."""
     peer_flags = PEER_FLAGS | (flags.DFLAG_EXIT_PAYLOAD if has_flag else 0)
-    peer, remote = await _raw(py_node, epmd_port, peer_flags)
+    peer, remote = await connect_peer(py_node, epmd_port, peer_flags)
     linked, monitored, killer = (Process(passive=True) for _ in range(3))
     ref = Reference(remote.node_name_, 1, b"\x00\x00\x00\x07")
     reason: Any = (Atom("why"), None)
@@ -204,7 +197,7 @@ async def test_what_pyrlang_sends(
 async def test_payload_forms_from_peer(py_node: Node, epmd_port: int) -> None:
     """24-28 from a peer act as EXIT, EXIT2 and MONITOR_P_EXIT; the token of
     25 and 27 is dropped."""
-    peer, remote = await _raw(py_node, epmd_port, PEER_FLAGS)
+    peer, remote = await connect_peer(py_node, epmd_port, PEER_FLAGS)
     token = (1, 17, 0, remote, 0)
     down = Mailbox()
     procs = [Process(passive=True) for _ in range(5)]

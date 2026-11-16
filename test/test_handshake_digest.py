@@ -8,11 +8,10 @@ from collections.abc import AsyncIterator
 import pytest
 import pytest_asyncio
 from conftest import TIMEOUT, ErlNode, Mailbox, Otp
-from raw_peer import FakeNode, RawPeer, challenge_packet, name_packet
+from raw_peer import FakeNode, RawPeer, challenge_packet, dist_port, name_packet
 from term import Atom
 
 from pyrlang.dist_proto import handshake
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.errors import DistributionError
 from pyrlang.node import Node
 
@@ -44,12 +43,6 @@ def test_cookie_outside_latin1() -> None:
     assert "secret" not in str(error.value)
 
 
-async def _dist_port(node: Node, epmd_port: int) -> int:
-    found = await EPMDClient.query_node(node.node_name_, epmd_port)
-    assert found is not None
-    return found[1]
-
-
 @pytest_asyncio.fixture
 async def fake_node(epmd_port: int) -> AsyncIterator[FakeNode]:
     """A raw-socket node registered in EPMD."""
@@ -72,7 +65,7 @@ def _send(node: Node, peer_name: str) -> asyncio.Task[None]:
 async def test_wrong_digest_from_initiator(py_node: Node, epmd_port: int) -> None:
     """A peer that does not know the cookie is cut off and learns nothing:
     no ack, so no digest of its own challenge."""
-    peer = await RawPeer.connect(await _dist_port(py_node, epmd_port))
+    peer = await RawPeer.connect(await dist_port(py_node, epmd_port))
     try:
         await peer.handshake_as_initiator(FakeNode().name, cookie="NOT_THE_COOKIE")
     except (AssertionError, asyncio.IncompleteReadError):
@@ -110,7 +103,7 @@ async def test_challenges_differ_and_stay_out_of_the_log(
     caplog.set_level(logging.DEBUG)
     secrets: list[str] = [py_node.get_cookie()]
     challenges = []
-    port = await _dist_port(py_node, epmd_port)
+    port = await dist_port(py_node, epmd_port)
     for _ in range(4):
         peer = await RawPeer.connect(port)
         peer.send(name_packet(FakeNode().name))

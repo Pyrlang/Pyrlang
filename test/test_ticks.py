@@ -15,10 +15,9 @@ from collections.abc import AsyncIterator
 import pytest
 import pytest_asyncio
 from conftest import TIMEOUT, ErlNode, ErlNodes, Mailbox, started_node
-from raw_peer import FakeNode, RawPeer
+from raw_peer import RawPeer, connect_peer
 from term import Atom, Pid
 
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.errors import BadArgError
 from pyrlang.node import Node
 from pyrlang.process import Process
@@ -126,12 +125,8 @@ async def test_erlang_gives_up_a_stopped_pyrlang(node: Node, erl: ErlNode) -> No
 
 
 async def _raw(node: Node, epmd_port: int) -> tuple[RawPeer, str]:
-    found = await EPMDClient.query_node(node.node_name_, epmd_port)
-    assert found is not None
-    peer = await RawPeer.connect(found[1])
-    name = FakeNode().name
-    await peer.handshake_as_initiator(name)
-    return peer, name
+    peer, remote = await connect_peer(node, epmd_port)
+    return peer, str(remote.node_name_)
 
 
 @pytest.mark.asyncio

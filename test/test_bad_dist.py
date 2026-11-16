@@ -20,6 +20,7 @@ from raw_peer import (
     atom_refs,
     bare,
     dist_header,
+    dist_port,
     frag_cont,
     frag_header,
 )
@@ -27,7 +28,6 @@ from term import Atom, Pid, Reference, codec
 from term.list import ImproperList
 
 from pyrlang.dist_proto import flags
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.node import Node
 
 pytestmark = pytest.mark.erlang
@@ -187,9 +187,7 @@ class Scene:
         self.bystander_name = FakeNode().name
 
     async def connect(self, name: str, peer_flags: int = PEER_FLAGS) -> RawPeer:
-        found = await EPMDClient.query_node(self.node.node_name_, self.epmd_port)
-        assert found is not None
-        peer = await RawPeer.connect(found[1])
+        peer = await RawPeer.connect(await dist_port(self.node, self.epmd_port))
         self.peers.append(peer)
         await peer.handshake_as_initiator(name, peer_flags=peer_flags)
         return peer

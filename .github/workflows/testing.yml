@@ -79,13 +79,19 @@ jobs:
         working-directory: pyrlang-src
 
   erlang:
-    name: OTP ${{ matrix.otp }} talks to Pyrlang
+    name: OTP ${{ matrix.otp }} talks to Pyrlang (${{ matrix.epmd }} epmd)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         # The supported peers (decision 1 in the upgrade plan).
         otp: ["25", "26", "27", "28", "29"]
+        epmd: [otp]
+        # Once more on the Python EPMD (the sibling repository Epmd is
+        # tested by this run), newest release only.
+        include:
+          - otp: "29"
+            epmd: python
     steps:
       - uses: actions/checkout@v4
         with:
@@ -116,5 +122,5 @@ jobs:
           python -m pip install --no-deps -e Epmd
           python -m pip install --no-deps -e pyrlang-src
       # erl, erlc and epmd from setup-beam are on PATH (test/conftest.py).
-      - run: python -m pytest test -m erlang -rs
+      - run: python -m pytest test -m erlang -rs --epmd=${{ matrix.epmd }}
         working-directory: pyrlang-src

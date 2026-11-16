@@ -14,12 +14,11 @@ from typing import Any
 
 import pytest
 from conftest import TIMEOUT, ErlNode, Mailbox, Pair, eventually
-from raw_peer import PEER_FLAGS, FakeNode, RawPeer
+from raw_peer import PEER_FLAGS, RawPeer, connect_peer
 from term import Atom, Pid, Reference, codec
 from term.list import ImproperList
 
 from pyrlang.dist_proto import flags
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.node import Node
 from pyrlang.process import Process
 
@@ -200,13 +199,9 @@ class Peer:
 
 
 async def _peer(node: Node, epmd_port: int) -> Peer:
-    found = await EPMDClient.query_node(node.node_name_, epmd_port)
-    assert found is not None
-    raw = await RawPeer.connect(found[1])
-    name = FakeNode().name
-    node_flags, _, _ = await raw.handshake_as_initiator(name)
-    assert node_flags & flags.DFLAG_SPAWN
-    return Peer(raw, name)
+    raw, remote = await connect_peer(node, epmd_port)
+    assert raw.node_flags_ & flags.DFLAG_SPAWN
+    return Peer(raw, str(remote.node_name_))
 
 
 @pytest.mark.asyncio

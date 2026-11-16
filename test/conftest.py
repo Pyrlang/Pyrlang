@@ -50,6 +50,9 @@ COOKIE = "PYRLANG_TEST_COOKIE"
 # Seconds to wait for a node, EPMD or an evaluated expression.
 TIMEOUT = 20.0
 
+# Values of --epmd / PYRLANG_TEST_EPMD: the EPMD the interop tests run on.
+EPMD_KINDS = ("otp", "python")
+
 # Unique node names within this pytest process.
 _names = itertools.count()
 
@@ -145,6 +148,28 @@ class Otp:
         raise FileNotFoundError("%s not in %s" % (name, self.bin_dir))
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """``--epmd``: which EPMD the ``epmd_port`` fixture starts."""
+    parser.addoption(
+        "--epmd",
+        choices=EPMD_KINDS,
+        default=os.environ.get("PYRLANG_TEST_EPMD", "otp"),
+        help="EPMD under the interop tests: OTP's epmd of the release, or "
+        "the Python EPMD server (package epmd). Default: $PYRLANG_TEST_EPMD, "
+        "else otp.",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """A wrong ``PYRLANG_TEST_EPMD`` stops the run (argparse checks only
+    what is given on the command line)."""
+    kind = config.getoption("--epmd")
+    if kind not in EPMD_KINDS:
+        raise pytest.UsageError(
+            "PYRLANG_TEST_EPMD=%s: expected one of %s" % (kind, ", ".join(EPMD_KINDS))
+        )
+
+
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
@@ -156,6 +181,72 @@ def pytest_collection_modifyitems(
     if stress:
         config.hook.pytest_deselected(items=stress)
         items[:] = [item for item in items if not item.get_closest_marker("stress")]
+
+
+# Major release of each usable OtpRelease, probed once per run.
+_majors: dict[OtpRelease, int] = {}
+
+
+def otp_major(release: OtpRelease) -> int:
+    """``erlang:system_info(otp_release)`` of a usable release."""
+    if release not in _majors:
+        assert release.bin_dir is not None, release.problem
+        probe = Otp(release.label, release.bin_dir, 0, release.bin_dir)
+        out = subprocess.run(
+            [
+                probe.tool("erl"),
+                "-noshell",
+                "-eval",
+                'io:format("~s", [erlang:system_info(otp_release)]), halt().',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+            stdin=subprocess.DEVNULL,
+        )
+        _majors[release] = int(out.stdout.strip())
+    return _majors[release]
+
+
+def _outside_range(marker: pytest.Mark, major: int) -> str:
+    """Why a release is outside the range of an ``otp`` marker; "" if it
+    is inside."""
+    unknown = set(marker.kwargs) - {"min", "max", "reason"}
+    if marker.args or unknown:
+        pytest.fail("otp marker takes min=, max= and reason= only: %s" % (marker,))
+    low: int | None = marker.kwargs.get("min")
+    high: int | None = marker.kwargs.get("max")
+    if (low is None or major >= low) and (high is None or major <= high):
+        return ""
+    if low is not None and high is not None:
+        needs = "needs OTP %d..%d" % (low, high)
+    elif low is not None:
+        needs = "needs OTP >= %d" % low
+    else:
+        needs = "needs OTP <= %d" % high
+    feature: str | None = marker.kwargs.get("reason")
+    return "%s: %s" % (feature, needs) if feature else needs
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """The one place a version range is enforced: a test marked
+    ``@pytest.mark.otp(min=28, max=29, reason="feature")`` is skipped for a
+    release outside the range, before any of its fixtures starts a process.
+    The release is the test's ``otp`` parameter (on ``PATH`` outside the
+    matrix)."""
+    marker = item.get_closest_marker("otp")
+    if marker is None:
+        return
+    callspec = getattr(item, "callspec", None)
+    release = callspec.params.get("otp") if callspec is not None else None
+    if not isinstance(release, OtpRelease):
+        pytest.fail("the otp marker needs a test that uses the otp fixture")
+    if release.bin_dir is None:
+        return  # the otp fixture fails or skips with the release's problem
+    reason = _outside_range(marker, otp_major(release))
+    if reason:
+        pytest.skip(reason)
 
 
 @pytest.fixture(scope="session", params=RELEASES, ids=[r.label for r in RELEASES])
@@ -178,25 +269,13 @@ def prepare_release(release: OtpRelease, beam_dir: Path, sources: list[Path]) ->
                 "OTP release %s unusable: %s" % (release.label, release.problem)
             )
         pytest.skip(release.problem)
-    probe = Otp(release.label, release.bin_dir, 0, beam_dir)
-    out = subprocess.run(
-        [
-            probe.tool("erl"),
-            "-noshell",
-            "-eval",
-            'io:format("~s", [erlang:system_info(otp_release)]), halt().',
-        ],
-        capture_output=True,
-        text=True,
-        timeout=TIMEOUT,
-        stdin=subprocess.DEVNULL,
-    )
+    otp = Otp(release.label, release.bin_dir, otp_major(release), beam_dir)
     subprocess.run(
-        [probe.tool("erlc"), "-o", str(beam_dir)] + [str(s) for s in sources],
+        [otp.tool("erlc"), "-o", str(beam_dir)] + [str(s) for s in sources],
         check=True,
         timeout=TIMEOUT,
     )
-    return Otp(release.label, release.bin_dir, int(out.stdout.strip()), beam_dir)
+    return otp
 
 
 def _free_port() -> int:
@@ -260,7 +339,11 @@ def python_epmd() -> Iterator[int]:
     try:
         from epmd import Epmd
     except ImportError as e:
-        pytest.fail("The Python EPMD is not installed (pip install -e Epmd): %s" % e)
+        pytest.fail(
+            "The Python EPMD (package epmd, a test-only dependency: the "
+            "sibling repository Epmd) is not installed; "
+            "pip install --no-deps -e ../Epmd: %s" % e
+        )
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
@@ -276,9 +359,15 @@ def python_epmd() -> Iterator[int]:
 
 
 @pytest.fixture
-def epmd_port(otp: Otp, monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
-    """Port of a private OTP ``epmd``; ``ERL_EPMD_PORT`` is set to it."""
-    with otp_epmd(otp) as port:
+def epmd_port(
+    otp: Otp, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[int]:
+    """Port of a private EPMD; ``ERL_EPMD_PORT`` is set to it. OTP's
+    ``epmd`` of the release, or with ``--epmd=python`` (or
+    ``PYRLANG_TEST_EPMD=python``) the Python EPMD server: the interop tests
+    are then the tests of that server."""
+    python = request.config.getoption("--epmd") == "python"
+    with python_epmd() if python else otp_epmd(otp) as port:
         monkeypatch.setenv("ERL_EPMD_PORT", str(port))
         yield port
 
@@ -441,6 +530,41 @@ class Mailbox(Process):
 
     def handle_one_inbox_message(self, msg: Any) -> None:
         self.messages_.put_nowait(msg)
+
+
+# A passive process that records each message with its sender.
+class SenderBox(Process):
+    def __init__(self) -> None:
+        super().__init__(passive=True)
+        self.got_: asyncio.Queue[tuple[Pid | None, Any]] = asyncio.Queue()
+
+    def handle_message_from(self, sender: Pid | None, msg: Any) -> None:
+        self.got_.put_nowait((sender, msg))
+
+    async def next(self) -> tuple[Pid | None, Any]:
+        return await asyncio.wait_for(self.got_.get(), TIMEOUT)
+
+
+# Erlang: run Expr with a seq_trace token set, then clear it.
+TRACED = (
+    "seq_trace:set_token(label, 17), seq_trace:set_token(send, true), "
+    "%s, seq_trace:set_token([]), ok."
+)
+
+# The logger that reports each incoming control message at DEBUG; a test
+# that reads them sets ``caplog.set_level(logging.DEBUG, logger=DIST_LOGGER)``.
+DIST_LOGGER = "pyrlang.dist_proto.base_dist_protocol"
+
+
+def control_messages(caplog: pytest.LogCaptureFixture) -> list[tuple[Any, ...]]:
+    """The control tuples of the messages the node received, in order, as it
+    logged them at DEBUG: which form of a signal a peer chose is visible
+    nowhere else."""
+    found = []
+    for record in caplog.records:
+        if record.msg == "Dist msg_t=%s; ctrl_t=%s" and record.args:
+            found.append(record.args[1])  # type: ignore[index]  # (msg, control)
+    return found
 
 
 # Registered as `echo`: answers {From, Term} with {echo, Term}.

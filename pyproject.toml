@@ -60,6 +60,7 @@ testpaths = ["test"]
 markers = [
     "erlang: needs real Erlang/OTP nodes (test/conftest.py; run in WSL for the release matrix)",
     "stress: load tests (test/test_stress.py); deselected unless -m names stress",
+    "otp(min, max, reason): the OTP major releases a test applies to; skipped for others (test/conftest.py)",
 ]
 asyncio_default_fixture_loop_scope = "function"
 

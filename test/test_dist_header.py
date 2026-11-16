@@ -17,10 +17,10 @@ from conftest import TIMEOUT, Echo, ErlNode, Mailbox
 from raw_peer import (
     HEADER_FLAGS,
     PEER_FLAGS,
-    FakeNode,
     RawPeer,
     atom_refs,
     bare,
+    connect_peer,
     dist_header,
     frag_cont,
     frag_header,
@@ -28,7 +28,6 @@ from raw_peer import (
 from term import Atom, Pid, codec
 
 from pyrlang.dist_proto import flags
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.node import Node
 
 pytestmark = pytest.mark.erlang
@@ -38,12 +37,8 @@ async def _connect(
     node: Node, epmd_port: int, peer_flags: int = HEADER_FLAGS
 ) -> tuple[RawPeer, str]:
     """A connected hand-driven peer and its node name."""
-    name = FakeNode().name
-    found = await EPMDClient.query_node(node.node_name_, epmd_port)
-    assert found is not None
-    peer = await RawPeer.connect(found[1])
-    await peer.handshake_as_initiator(name, peer_flags=peer_flags)
-    return peer, name
+    peer, remote = await connect_peer(node, epmd_port, peer_flags)
+    return peer, str(remote.node_name_)
 
 
 async def _next(box: Mailbox) -> Any:

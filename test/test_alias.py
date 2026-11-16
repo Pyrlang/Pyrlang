@@ -12,28 +12,24 @@ import logging
 from typing import Any
 
 import pytest
-from conftest import TIMEOUT, Mailbox, Otp, Pair, eventually
-from raw_peer import PEER_FLAGS, FakeNode, RawPeer
-from term import Atom, Pid, Reference
+from conftest import (
+    DIST_LOGGER,
+    TIMEOUT,
+    Mailbox,
+    Otp,
+    Pair,
+    control_messages,
+    eventually,
+)
+from raw_peer import PEER_FLAGS, connect_peer
+from term import Atom, Reference
 
 from pyrlang.dist_proto import flags
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.errors import BadArgError
 from pyrlang.node import Node
 from pyrlang.process import Process
 
 pytestmark = pytest.mark.erlang
-
-DIST_LOGGER = "pyrlang.dist_proto.base_dist_protocol"
-
-
-def control_numbers(caplog: pytest.LogCaptureFixture) -> set[int]:
-    """Numbers of the control messages the node logged at DEBUG."""
-    numbers = set()
-    for record in caplog.records:
-        if record.msg == "Dist msg_t=%s; ctrl_t=%s" and record.args:
-            numbers.add(record.args[1][0])  # type: ignore[index]  # (msg, control)
-    return numbers
 
 
 def alias_number(otp: Otp) -> int:
@@ -70,7 +66,7 @@ async def test_erlang_replies_to_python_alias(
     )
     assert replied == "true", pair.erl.log()
     assert await _next(box) == (Atom("reply"), 14)
-    assert alias_number(otp) in control_numbers(caplog)
+    assert alias_number(otp) in {c[0] for c in control_messages(caplog)}
 
 
 @pytest.mark.asyncio
@@ -165,15 +161,6 @@ async def test_local_alias(py_node: Node) -> None:
     assert box.messages_.empty()
 
 
-async def _raw(node: Node, epmd_port: int, peer_flags: int) -> tuple[RawPeer, Pid]:
-    found = await EPMDClient.query_node(node.node_name_, epmd_port)
-    assert found is not None
-    peer = await RawPeer.connect(found[1])
-    name = FakeNode().name
-    await peer.handshake_as_initiator(name, peer_flags=peer_flags)
-    return peer, Pid(Atom(name), 7, 0, 1)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_flag", [True, False], ids=["ALIAS", "no_flag"])
 async def test_what_pyrlang_sends(
@@ -182,7 +169,7 @@ async def test_what_pyrlang_sends(
     """ALIAS_SEND to a peer with DFLAG_ALIAS; nothing to one without (OTP
     drops such messages too)."""
     peer_flags = PEER_FLAGS | (flags.DFLAG_ALIAS if has_flag else 0)
-    peer, remote = await _raw(py_node, epmd_port, peer_flags)
+    peer, remote = await connect_peer(py_node, epmd_port, peer_flags)
     me = Process(passive=True).pid_
     alias = Reference(remote.node_name_, 1, b"\x00\x00\x00\x01\x00\x00\x00\x02")
     try:
@@ -202,7 +189,9 @@ async def test_what_pyrlang_sends(
 async def test_alias_messages_from_a_peer(py_node: Node, epmd_port: int) -> None:
     """ALIAS_SEND and ALIAS_SEND_TT are delivered; the sender is not looked
     at; a reference that is no active alias gets nothing."""
-    peer, remote = await _raw(py_node, epmd_port, PEER_FLAGS | flags.DFLAG_ALIAS)
+    peer, remote = await connect_peer(
+        py_node, epmd_port, PEER_FLAGS | flags.DFLAG_ALIAS
+    )
     box = Mailbox()
     alias = box.alias()
     removed = box.alias()

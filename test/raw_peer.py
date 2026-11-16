@@ -15,6 +15,8 @@ from conftest import COOKIE, unique_name
 from term import Atom, Pid, codec
 
 from pyrlang.dist_proto import flags
+from pyrlang.dist_proto.epmd_client import EPMDClient
+from pyrlang.node import Node
 
 # Seconds to wait for a packet or for the node to close a connection.
 WAIT = 10.0
@@ -50,6 +52,7 @@ class RawPeer:
     ) -> None:
         self.reader_ = reader
         self.writer_ = writer
+        self.node_flags_ = 0  # what the node advertised in its challenge
 
     @classmethod
     async def connect(cls, port: int) -> "RawPeer":
@@ -116,6 +119,7 @@ class RawPeer:
     async def answer_challenge(self, cookie: str = COOKIE) -> tuple[int, int, str]:
         """The initiator's part after the status: challenge, reply, ack."""
         peer_flags, challenge, creation, node_name = await self.recv_challenge()
+        self.node_flags_ = peer_flags
         my_challenge = 0x12345678
         self.send(b"r" + struct.pack(">I", my_challenge) + digest(challenge, cookie))
         assert await self.recv() == b"a" + digest(my_challenge, cookie)
@@ -221,6 +225,24 @@ class FakeNode:
             self.epmd_.close()
         while not self.connections_.empty():
             self.connections_.get_nowait().close()
+
+
+async def dist_port(node: Node, epmd_port: int) -> int:
+    """Where ``node`` listens, as the EPMD at ``epmd_port`` tells any peer."""
+    found = await EPMDClient.query_node(node.node_name_, epmd_port)
+    assert found is not None
+    return found[1]
+
+
+async def connect_peer(
+    node: Node, epmd_port: int, peer_flags: int = PEER_FLAGS
+) -> tuple[RawPeer, Pid]:
+    """A hand-driven peer connected to ``node`` under a new node name
+    (handshake done, advertising ``peer_flags``), and a pid on that peer."""
+    peer = await RawPeer.connect(await dist_port(node, epmd_port))
+    name = FakeNode().name
+    await peer.handshake_as_initiator(name, peer_flags=peer_flags)
+    return peer, Pid(Atom(name), 7, 0, 1)
 
 
 # Flags of a peer that sends distribution headers and fragments.

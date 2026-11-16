@@ -12,10 +12,9 @@ import asyncio
 
 import pytest
 from conftest import TIMEOUT, Mailbox, Pair, eventually
-from raw_peer import FakeNode, RawPeer
+from raw_peer import RawPeer, connect_peer
 from term import Atom, Pid
 
-from pyrlang.dist_proto.epmd_client import EPMDClient
 from pyrlang.node import Node
 from pyrlang.process import Process
 
@@ -219,12 +218,8 @@ async def test_link_to_dead(pair: Pair) -> None:
 
 async def _raw_pair(node: Node, epmd_port: int) -> tuple[RawPeer, Pid, Process]:
     """A connected raw peer, a pid on it, and a Python process."""
-    found = await EPMDClient.query_node(node.node_name_, epmd_port)
-    assert found is not None
-    peer = await RawPeer.connect(found[1])
-    name = FakeNode().name
-    await peer.handshake_as_initiator(name)
-    return peer, Pid(Atom(name), 7, 0, 1), Process(passive=True)
+    peer, remote = await connect_peer(node, epmd_port)
+    return peer, remote, Process(passive=True)
 
 
 @pytest.mark.asyncio
