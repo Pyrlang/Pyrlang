@@ -75,6 +75,7 @@ Where Pyrlang knowingly behaves differently from an Erlang node,
 
 ## Performance
 
+<!-- performance-start -->
 Measured with the load tests in `test/test_stress.py` (run them with
 `pytest test -m stress`). Three Erlang nodes (OTP 25.3, 29.1 and 29.1, 4
 schedulers each) and two Pyrlang nodes (one inside pytest, one in its own
@@ -140,6 +141,7 @@ like-for-like comparison.
 Setup: the same machine, one pinned core, CPython 3.13.13, Erlang/OTP
 29.1.2, a release build of the native codec. Term's README has the table
 per workload and the command to run it.
+<!-- performance-end -->
 
 ## Documentation
 

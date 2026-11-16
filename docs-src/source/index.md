@@ -45,6 +45,13 @@ Shell got {echo,<<"hi">>}
 
 [Getting started](guide.md) goes through this and the other examples.
 
+## Performance
+
+```{include} ../../README.md
+:start-after: <!-- performance-start -->
+:end-before: <!-- performance-end -->
+```
+
 ```{toctree}
 :maxdepth: 2
 :caption: Contents
