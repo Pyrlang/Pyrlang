@@ -118,7 +118,7 @@ class Process:
             ``Process`` when a message arrives, to handle it, otherwise it will
             not get any CPU time for any empty polling loops. Having
             ``passive=False`` will run
-            :py:func:`~Pyrlang.process.Process.process_loop``
+            :py:meth:`~pyrlang.process.Process.process_loop`
             polling inbox.
         """
 
@@ -185,6 +185,7 @@ class Process:
 
     async def process_loop(self) -> None:
         """Polls inbox in an endless loop.
+
         .. note::
             This will not be executed if the process was constructed with
             ``passive=True`` (the default). Passive processes should read

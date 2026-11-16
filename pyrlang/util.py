@@ -40,7 +40,7 @@ def start_pyrlang() -> None:
 
 
 def as_str(x: Union[bytes, str, Atom]) -> str:
-    """Given byte string, or string, or :py:class:`~Pyrlang.Term.atom.Atom`
+    """Given byte string, or string, or :py:class:`~term.atom.Atom`
     extracts a string from it. Bytes are interpreted as ASCII/Latin-1.
 
     :raises Exception: if argument is not bytes, string or Atom

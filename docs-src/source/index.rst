@@ -23,20 +23,6 @@ changes required.
     configuration
     data_types
     calling_python
-
-
-Pyrlang Modules
----------------
-
-.. toctree::
-    :maxdepth: 3
-
-    modules/index
-
-
-Indices and tables
-==================
-
-* :ref:`genindex`
-* :ref:`modindex`
-* :ref:`search`
+    reference
+    known-differences
+    changelog

@@ -239,7 +239,7 @@ Gen_server-like Processes
 -------------------------
 
 To have a :py:class:`~pyrlang.process.Process` descendant which responds to
-``gen_server:call``, inherit your class from :py:class:`~pyrlang.gen.server.GenServer`.
+``gen_server:call``, inherit your class from :py:class:`~pyrlang.gen.gen_server.GenServer`.
 When calling ``GenServer`` constructor in your ``__init__`` specify an
 additional parameter ``accepted_calls`` which is a list of strings.
 

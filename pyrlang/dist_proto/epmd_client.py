@@ -31,7 +31,9 @@ from pyrlang.dist_proto import version
 from pyrlang.errors import EPMDClientError, EPMDConnectionError
 
 if TYPE_CHECKING:
-    from pyrlang.dist_proto.distribution import ErlangDistribution
+    # By module, so that the documentation can tell the class from its
+    # re-export pyrlang.dist_proto.ErlangDistribution.
+    from pyrlang.dist_proto import distribution
 
 LOG = logging.getLogger(__name__)
 
@@ -210,7 +212,7 @@ class EPMDClient(asyncio.Protocol):
         LOG.info("EPMD socket connected")
         return True
 
-    async def alive2(self, dist: "ErlangDistribution") -> bool:
+    async def alive2(self, dist: "distribution.ErlangDistribution") -> bool:
         """Register the node in EPMD (``EPMD_ALIVE2_REQ``): a hidden node as
         type 72, a visible one as 77.
 

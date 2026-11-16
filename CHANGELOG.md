@@ -1,3 +1,5 @@
+# Changelog
+
 Unreleased
 ----------
 *   Flow control. Reading from a connection pauses while too many of its

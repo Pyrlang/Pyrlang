@@ -67,9 +67,9 @@ instance/
 # Scrapy stuff:
 .scrapy
 
-# Sphinx documentation
-docs/_build/
-docs-src/source/_build/
+# Sphinx documentation (python -m sphinx ... docs-src/build/html)
+/docs-src/build
+/docs-src/source/reference
 
 # PyBuilder
 target/

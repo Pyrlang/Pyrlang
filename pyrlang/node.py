@@ -450,7 +450,6 @@ class Node:
     def register_new_process(self, proc: Optional[Process] = None) -> Pid:
         """Generate a new pid and add the process to the process dictionary.
 
-        :type proc: Process or None
         :param proc: A new process which needs a pid, or None if you only
             need a fake pid
         :return: A new pid (does not modify the process in place, so please
@@ -487,18 +486,13 @@ class Node:
         """Add a name into registrations table (automatically removed when the
         referenced process is removed)
 
-        :type proc: Process
         :param proc: The process to register
-        :type name: Atom
         :param name: The name to register with
         """
         self.reg_names_[name] = proc.pid_
 
     def where_is_process(self, ident: Union[Atom, Pid]) -> Optional[Process]:
-        """Look up a registered name or pid.
-
-        :rtype: pyrlang.process.Process or None
-        """
+        """Look up a registered name or pid."""
         if isinstance(ident, Atom) and ident in self.reg_names_:
             ident = self.reg_names_[ident]
 
@@ -523,8 +517,6 @@ class Node:
         """Look up a registered name or pid.
 
         :param ident: an Atom or a Pid to convert to a Pid
-        :type ident: term.atom.Atom or term.pid.Pid
-        :rtype: term.pid.Pid
         """
         if isinstance(ident, Atom) and ident in self.reg_names_:
             return self.reg_names_[ident]
@@ -561,9 +553,6 @@ class Node:
         :raises DistributionError: the handshake with the node fails
 
         :param sender: Message sender
-        :type sender: term.pid.Pid or None
-        :type receiver: term.pid.Pid or term.atom.Atom or
-            term.reference.Reference or Tuple[Atom, Pid or Atom]
         :param receiver: Message receiver, a pid, or a name, or a process
             alias (a message to an alias that is not active is dropped
             silently; an alias on another node needs ``sender``), or a tuple
@@ -816,9 +805,7 @@ class Node:
         :py:meth:`send` does.
 
         :param pid1: First pid
-        :type pid1: term.pid.Pid
         :param pid2: Second pid
-        :type pid2: term.pid.Pid
         :param local_only: If set to True, nothing is sent to a remote pid
         """
         for queued in self._link_now(pid1, pid2, local_only):
@@ -854,9 +841,7 @@ class Node:
         Then this waits as :py:meth:`send` does.
 
         :param pid1: First pid
-        :type pid1: term.pid.Pid
         :param pid2: Second pid
-        :type pid2: term.pid.Pid
         :param local_only: If set to True, nothing is sent to a remote pid
             and the link is dropped at once
         """
@@ -952,14 +937,10 @@ class Node:
 
         :param ref: If not None, will be reused, else a new random ref will
             be generated.
-        :type ref: None or term.reference.Reference
-        :type origin_pid: term.pid.Pid
         :param origin_pid: The (possibly remote) process who will be
             monitoring the target from now and wants to know when we exit.
-        :type target: term.pid.Pid or term.atom.Atom
         :param target: Name or pid of a monitor target process.
-        :rtype: term.reference.Reference
-        :raises pyrlang.node.ProcessNotFoundError: if target does not exist.
+        :raises pyrlang.errors.ProcessNotFoundError: if target does not exist.
         """
         target_pid = self.where_is(target)
         m_ref = (
@@ -1018,13 +999,10 @@ class Node:
         or signals to the ``origin``.
 
         :param ref: Reference which you received when setting up a monitor.
-        :type ref: term.reference.Reference
-        :type origin_pid: Pid
         :param origin_pid: The process who was monitoring the target before
-        :type target: Pid or Atom
         :param target: Name or pid of a monitor target process, possibly
             it does not exist
-        :raises ProcessNotFound: if target does not exist
+        :raises pyrlang.errors.ProcessNotFoundError: if target does not exist
         """
         target_pid = self.where_is(target)
 

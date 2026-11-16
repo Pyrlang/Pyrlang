@@ -14,7 +14,7 @@ don't return an object representable by erlang types.
 Notebook-style Calls
 --------------------
 
-Pyrlang implements notebook-style calls in :py:mod:`~pyrlang.Notebook.notebook`
+Pyrlang implements notebook-style calls in :py:mod:`~pyrlang.notebook`
 where results of your calls from Erlang to Python are stored on Python side
 until they are needed. You can substitute stored values into following calls.
 
@@ -66,7 +66,7 @@ Erlang module ``py`` contains the following functions which might be useful:
     Context = py:new_context(Node, Options).
 
 This will perform a remote call to your Python node, and create
-:py:class:`~pyrlang.Notebook.notebook.Notebook` object with default history
+:py:class:`~pyrlang.notebook.Notebook` object with default history
 limit of 50 values. ``Options`` map can contain key ``history`` with an integer
 value if you want to override this default.
 
@@ -113,7 +113,7 @@ Batching Remote Calls
 
 Another extension to Notebook-style calls is **batches**, supported by the same
 ``py`` module on Erlang side and by the same
-:py:class:`~pyrlang.Notebook.notebook.Notebook` class on Python side.
+:py:class:`~pyrlang.notebook.Notebook` class on Python side.
 
 A batch is a sequence of calls, similar to notebook-style calls, where result
 of a previous call can be connected to input of any following call. A batch
